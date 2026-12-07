@@ -1,0 +1,2322 @@
+/**
+ * Attacks a running local build with Neon and Stripe in test mode, then removes everything it
+ * created. Refuses non-local targets, live Stripe keys and non-development databases.
+ *   npm run build && npm start, then npm run test:security
+ */
+import assert from 'node:assert/strict';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import zlib from 'node:zlib';
+import { after, before, describe, it } from 'node:test';
+
+import { neon } from '@neondatabase/serverless';
+import Stripe from 'stripe';
+
+import '../../app/db/env';
+
+import { assertDevelopmentDatabase } from '../../app/db/dev-guard';
+
+// --- Environment and guards
+
+const BASE = process.env.SECURITY_TEST_BASE_URL ?? 'http://localhost:3000';
+if (!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(BASE)) {
+  throw new Error(`Refusing to attack a non-local target: ${BASE}`);
+}
+if (!process.env.STRIPE_SECRET_KEY?.startsWith('sk_test_')) {
+  throw new Error('Refusing to run: STRIPE_SECRET_KEY is not a Stripe test key');
+}
+assertDevelopmentDatabase('run the security suite');
+
+const sql = neon(process.env.DATABASE_URL!);
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, {
+  apiVersion: '2023-10-16' as Stripe.LatestApiVersion,
+});
+
+const RUN = randomBytes(4).toString('hex');
+const randomIp = () => `10.${randomInt(256)}.${randomInt(256)}.${randomInt(1, 255)}`;
+const password = () => `Pw-${randomBytes(12).toString('base64url')}`;
+
+// --- HTTP client with a cookie jar and a fixed client IP
+
+class Client {
+  jar = new Map<string, string>();
+  constructor(public ip = randomIp()) {}
+
+  private headers(extra: Record<string, string> = {}) {
+    return {
+      cookie: [...this.jar].map(([k, v]) => `${k}=${v}`).join('; '),
+      'x-forwarded-for': this.ip,
+      ...extra,
+    };
+  }
+
+  private store(response: Response) {
+    for (const cookie of response.headers.getSetCookie()) {
+      const [pair] = cookie.split(';');
+      const index = pair.indexOf('=');
+      const name = pair.slice(0, index);
+      const value = pair.slice(index + 1);
+      if (!value || /max-age=0|expires=thu, 01 jan 1970/i.test(cookie)) this.jar.delete(name);
+      else this.jar.set(name, value);
+    }
+  }
+
+  async json(method: string, path: string, body?: unknown) {
+    const response = await fetch(BASE + path, {
+      method,
+      redirect: 'manual',
+      headers: this.headers(body === undefined ? {} : { 'content-type': 'application/json' }),
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    this.store(response);
+    const data = (await response.json().catch(() => null)) as Record<string, any> | null;
+    return { status: response.status, data, headers: response.headers };
+  }
+
+  private async form(path: string, fields: Record<string, string>) {
+    const response = await fetch(BASE + path, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: this.headers({ 'content-type': 'application/x-www-form-urlencoded' }),
+      body: new URLSearchParams(fields),
+    });
+    this.store(response);
+    return response;
+  }
+
+  /** Signs in through Auth.js's real credentials endpoint. Returns the error code, if any. */
+  async signIn(email: string, pass: string): Promise<{ ok: boolean; code: string | null }> {
+    const { data } = await this.json('GET', '/api/auth/csrf');
+    const response = await this.form('/api/auth/callback/credentials', {
+      csrfToken: data!.csrfToken,
+      email,
+      password: pass,
+      callbackUrl: `${BASE}/`,
+    });
+    const location = new URL(response.headers.get('location') ?? BASE, BASE);
+    const session = await this.json('GET', '/api/auth/session');
+    return { ok: Boolean(session.data?.user?.id), code: location.searchParams.get('code') };
+  }
+
+  /** A page request (not JSON), without following redirects. */
+  async page(path: string) {
+    const response = await fetch(BASE + path, { redirect: 'manual', headers: this.headers() });
+    this.store(response);
+    return response;
+  }
+
+  async signOut() {
+    const { data } = await this.json('GET', '/api/auth/csrf');
+    await this.form('/api/auth/signout', { csrfToken: data!.csrfToken, callbackUrl: `${BASE}/` });
+  }
+
+  clone() {
+    const copy = new Client(this.ip);
+    copy.jar = new Map(this.jar);
+    return copy;
+  }
+}
+
+async function createUser(label: string) {
+  const email = `sec-${RUN}-${label}@store.test`;
+  const pass = password();
+  const client = new Client();
+  const signup = await client.json('POST', '/api/auth/signup', {
+    email,
+    password: pass,
+    full_name: `Security ${label}`,
+  });
+  assert.equal(signup.status, 201, `signup ${label}: ${JSON.stringify(signup.data)}`);
+  const signedIn = await client.signIn(email, pass);
+  assert.ok(signedIn.ok, `sign-in ${label}`);
+  return { client, email, password: pass, id: signup.data!.user.id as string };
+}
+
+/** Pays a PaymentIntent with one of Stripe's test PaymentMethods. */
+async function pay(paymentIntentId: string, paymentMethod = 'pm_card_visa') {
+  return stripe.paymentIntents.confirm(paymentIntentId, {
+    payment_method: paymentMethod,
+    return_url: `${BASE}/payment-success`,
+  });
+}
+
+const piId = (clientSecret: string) => clientSecret.split('_secret_')[0];
+const SHIPPING = {
+  firstName: 'Sec',
+  lastName: 'Test',
+  address: '1 Test St',
+  city: 'Testville',
+  state: 'CA',
+  zipCode: '94105',
+  country: 'US',
+};
+
+const WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET;
+if (!WEBHOOK_SECRET)
+  throw new Error('Set STRIPE_WEBHOOK_SECRET in .env.local (any whsec_ value works locally)');
+
+/** Delivers a Stripe-signed (or deliberately mis-signed) event to the webhook. */
+async function sendWebhook(event: object, sign = true) {
+  const payload = JSON.stringify(event);
+  const signature = sign
+    ? stripe.webhooks.generateTestHeaderString({ payload, secret: WEBHOOK_SECRET! })
+    : 't=1,v1=0000';
+  const response = await fetch(`${BASE}/api/webhooks/stripe`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'stripe-signature': signature },
+    body: payload,
+  });
+  return { status: response.status, data: (await response.json().catch(() => null)) as any };
+}
+
+const succeededEvent = (paymentIntentId: string, metadata: Record<string, string>) => ({
+  id: `evt_test_${randomBytes(8).toString('hex')}`,
+  object: 'event',
+  type: 'payment_intent.succeeded',
+  data: { object: { id: paymentIntentId, object: 'payment_intent', metadata } },
+});
+
+/** Stock across a test product's variants (each fixture piece has exactly one). */
+async function stockOf(productId: string) {
+  const [row] =
+    await sql`select coalesce(sum(stock), 0)::int as stock from product_variants where product_id = ${productId}`;
+  return row.stock as number;
+}
+
+/** Each fixture product's single variant and canonical slug, filled in before(). */
+const VARIANT: Record<string, string> = {};
+const SLUG: Record<string, string> = {};
+const v = (productId: string) => VARIANT[productId];
+
+// --- Fixtures
+
+let A: Awaited<ReturnType<typeof createUser>>;
+let B: Awaited<ReturnType<typeof createUser>>;
+/** A second buyer for the negative payment cases, so A stays under its own order limit. */
+let C: Awaited<ReturnType<typeof createUser>>;
+let ADMIN: Awaited<ReturnType<typeof createUser>>;
+const anon = new Client();
+let EXPENSIVE: string; // $100.00, stock 5 — created for this run
+let CHEAP: { id: string; cents: number }; // $20.00, stock 50 — created for this run
+let LAST_UNIT: string; // stock 1 — for the oversell race
+let CATEGORY: string;
+const createdUserIds: string[] = [];
+/** Products and categories made directly in SQL by later suites; removed in after(). */
+const testProductIds: string[] = [];
+const testCategoryIds: string[] = [];
+
+before(async () => {
+  A = await createUser('a');
+  B = await createUser('b');
+  C = await createUser('c');
+  ADMIN = await createUser('admin');
+  createdUserIds.push(A.id, B.id, C.id, ADMIN.id);
+  await sql`insert into user_roles (user_id, role_id) select ${ADMIN.id}, id from roles where name = 'admin'`;
+
+  const [category] = await sql`select id from categories order by name limit 1`;
+  CATEGORY = category.id;
+  const createProduct = async (name: string, price: number, stock: number) => {
+    const response = await ADMIN.client.json('POST', '/api/admin/products', {
+      name: `${name} ${RUN}`,
+      status: 'active',
+      category_id: category.id,
+      variants: [{ price, stock }],
+    });
+    assert.equal(response.status, 201, JSON.stringify(response.data));
+    return response.data!.product.id as string;
+  };
+  EXPENSIVE = await createProduct('Security Test Piece', 100, 5);
+  CHEAP = { id: await createProduct('Security Test Piece (cheap)', 20, 50), cents: 2000 };
+  LAST_UNIT = await createProduct('Security Test Piece (last unit)', 40, 1);
+
+  for (const productId of [EXPENSIVE, CHEAP.id, LAST_UNIT]) {
+    const [row] =
+      await sql`select v.id, p.slug from product_variants v join products p on p.id = v.product_id where p.id = ${productId}`;
+    VARIANT[productId] = row.id;
+    SLUG[productId] = row.slug;
+  }
+});
+
+after(async () => {
+  // Orders outlive accounts (0006), so they go first: everything bought from a test piece, then
+  // anything left on a test account. Profiles cascade to cart, wishlist, roles and credentials.
+  const pieces = [EXPENSIVE, CHEAP?.id, LAST_UNIT, ...testProductIds].filter(Boolean);
+  await sql`delete from orders where id in (select order_id from order_items where product_id = any(${pieces}))`;
+  if (createdUserIds.length) {
+    await sql`delete from orders where user_id = any(${createdUserIds})`;
+    await sql`delete from profiles where id = any(${createdUserIds})`;
+  }
+  await sql`delete from products where id = any(${pieces})`;
+  if (testCategoryIds.length) await sql`delete from categories where id = any(${testCategoryIds})`;
+});
+
+// --- Money: the browser cannot choose the price
+
+describe('payment amount is server-authoritative', () => {
+  it('ignores client price, subtotal, total and amount — charges the Neon price', async () => {
+    const response = await A.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      amount: 1,
+      total: 1,
+      subtotal: 1,
+      items: [{ variant_id: v(EXPENSIVE), quantity: 1, price: 1, price_at_time: 1, total: 1 }],
+    });
+    assert.equal(response.status, 200);
+    // $100 is under the $150 threshold, so $8 shipping is added — by the server.
+    assert.equal(response.data!.subtotal, '100.00');
+    assert.equal(response.data!.shipping, '8.00');
+    assert.equal(response.data!.amount, '108.00');
+    const pi = await stripe.paymentIntents.retrieve(piId(response.data!.clientSecret));
+    assert.equal(pi.amount, 10800);
+    assert.equal(pi.shipping?.address?.postal_code, '94105');
+    assert.equal(pi.currency, 'usd');
+    assert.equal(pi.metadata.userId, A.id);
+  });
+
+  it('cannot get the expensive piece by swapping the product id — pays the swapped piece’s own price', async () => {
+    const response = await A.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(CHEAP.id), quantity: 1, price: 100 }],
+    });
+    const pi = await stripe.paymentIntents.retrieve(piId(response.data!.clientSecret));
+    assert.equal(pi.amount, CHEAP.cents + 800);
+    assert.ok(!pi.metadata.lines_0.includes(v(EXPENSIVE)));
+  });
+
+  for (const [label, quantity, status] of [
+    ['zero', 0, 400],
+    ['negative', -3, 400],
+    ['fractional', 1.5, 400],
+    ['extremely large', 1_000_000, 400],
+    ['above stock', 6, 409],
+  ] as const) {
+    it(`rejects a ${label} quantity (${status})`, async () => {
+      const response = await A.client.json('POST', '/api/create-payment-intent', {
+        shipping_address: SHIPPING,
+        items: [{ variant_id: v(EXPENSIVE), quantity }],
+      });
+      assert.equal(response.status, status);
+    });
+  }
+
+  it('rejects nonexistent and malformed product ids', async () => {
+    const missing = await A.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: '00000000-0000-4000-8000-000000000000', quantity: 1 }],
+    });
+    assert.equal(missing.status, 400);
+    const malformed = await A.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: "x' or 1=1 --", quantity: 1 }],
+    });
+    assert.equal(malformed.status, 400);
+  });
+
+  it('requires a session', async () => {
+    const response = await anon.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(EXPENSIVE), quantity: 1 }],
+    });
+    assert.equal(response.status, 401);
+  });
+});
+
+// --- Orders: only for a verified, unused payment
+
+describe('orders require a verified payment', () => {
+  let paidIntent: string;
+  let orderId: string;
+
+  it('records a paid order with Neon prices, ignoring client money and user ids', async () => {
+    const intent = await A.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(EXPENSIVE), quantity: 2 }],
+    });
+    paidIntent = piId(intent.data!.clientSecret);
+    assert.equal((await pay(paidIntent)).status, 'succeeded');
+
+    const response = await A.client.json('POST', '/api/orders', {
+      payment_intent_id: paidIntent,
+      shipping_address: SHIPPING,
+      total: 1,
+      user_id: B.id,
+      items: [{ variant_id: v(EXPENSIVE), quantity: 50, price_at_time: 0.01 }],
+    });
+    assert.equal(response.status, 201, JSON.stringify(response.data));
+    orderId = response.data!.order.id;
+
+    const [order] =
+      await sql`select user_id, total, stripe_payment_intent_id from orders where id = ${orderId}`;
+    assert.equal(order.user_id, A.id);
+    assert.equal(order.total, '200.00');
+    assert.equal(order.stripe_payment_intent_id, paidIntent);
+    const items = await sql`
+      select product_id, variant_id, product_name, quantity, price_at_time
+      from order_items where order_id = ${orderId}`;
+    assert.deepEqual(items, [
+      {
+        product_id: EXPENSIVE,
+        variant_id: v(EXPENSIVE),
+        product_name: `Security Test Piece ${RUN}`,
+        quantity: 2,
+        price_at_time: '100.00',
+      },
+    ]);
+    assert.equal(await stockOf(EXPENSIVE), 3, 'stock decremented with the order');
+  });
+
+  it('rejects replaying the same PaymentIntent (409) and keeps one order', async () => {
+    const replay = await A.client.json('POST', '/api/orders', {
+      payment_intent_id: paidIntent,
+      shipping_address: SHIPPING,
+    });
+    assert.equal(replay.status, 409);
+    assert.equal(replay.data!.code, 'ORDER_EXISTS');
+    const rows =
+      await sql`select count(*)::int as n from orders where stripe_payment_intent_id = ${paidIntent}`;
+    assert.equal(rows[0].n, 1);
+  });
+
+  it('allows exactly one order when the same payment is submitted concurrently', async () => {
+    const intent = await A.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(CHEAP.id), quantity: 1 }],
+    });
+    const id = piId(intent.data!.clientSecret);
+    await pay(id);
+    const attempts = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        A.client.json('POST', '/api/orders', { payment_intent_id: id, shipping_address: SHIPPING })
+      )
+    );
+    const statuses = attempts.map((attempt) => attempt.status).sort();
+    assert.deepEqual(statuses, [201, 409, 409, 409, 409]);
+    const rows =
+      await sql`select count(*)::int as n from orders where stripe_payment_intent_id = ${id}`;
+    assert.equal(rows[0].n, 1);
+  });
+
+  it("rejects another user's successful PaymentIntent (403) — no order for either user", async () => {
+    const intent = await A.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(CHEAP.id), quantity: 1 }],
+    });
+    const id = piId(intent.data!.clientSecret);
+    await pay(id);
+    const stolen = await B.client.json('POST', '/api/orders', {
+      payment_intent_id: id,
+      shipping_address: SHIPPING,
+    });
+    assert.equal(stolen.status, 403);
+    const rows =
+      await sql`select count(*)::int as n from orders where stripe_payment_intent_id = ${id}`;
+    assert.equal(rows[0].n, 0);
+  });
+
+  it('rejects an unpaid PaymentIntent (402)', async () => {
+    const intent = await C.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(CHEAP.id), quantity: 1 }],
+    });
+    const response = await C.client.json('POST', '/api/orders', {
+      payment_intent_id: piId(intent.data!.clientSecret),
+      shipping_address: SHIPPING,
+    });
+    assert.equal(response.status, 402);
+  });
+
+  it('rejects a declined payment (402)', async () => {
+    const intent = await C.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(CHEAP.id), quantity: 1 }],
+    });
+    const id = piId(intent.data!.clientSecret);
+    await assert.rejects(pay(id, 'pm_card_chargeDeclined'), /declined/i);
+    const response = await C.client.json('POST', '/api/orders', {
+      payment_intent_id: id,
+      shipping_address: SHIPPING,
+    });
+    assert.equal(response.status, 402);
+  });
+
+  it('rejects a paid PaymentIntent whose amount does not match its priced lines', async () => {
+    // A PaymentIntent created outside this store's pricing (e.g. with a leaked key or
+    // by mistake) that claims to be for the $100 piece but charged $1.
+    const forged = await stripe.paymentIntents.create({
+      amount: 100,
+      currency: 'usd',
+      payment_method_types: ['card'],
+      metadata: {
+        userId: C.id,
+        line_count: '1',
+        amount_cents: '100',
+        lines_0: `${EXPENSIVE}:1:10000`,
+      },
+    });
+    await pay(forged.id);
+    const response = await C.client.json('POST', '/api/orders', {
+      payment_intent_id: forged.id,
+      shipping_address: SHIPPING,
+    });
+    assert.equal(response.status, 400);
+    assert.match(response.data!.error, /amount/i);
+  });
+
+  it('rejects a paid PaymentIntent that this checkout did not create', async () => {
+    const foreign = await stripe.paymentIntents.create({
+      amount: 10000,
+      currency: 'usd',
+      payment_method_types: ['card'],
+      metadata: { userId: C.id },
+    });
+    await pay(foreign.id);
+    const response = await C.client.json('POST', '/api/orders', {
+      payment_intent_id: foreign.id,
+      shipping_address: SHIPPING,
+    });
+    assert.equal(response.status, 400);
+  });
+
+  it('rejects unknown and malformed PaymentIntent ids, and the old client-priced payload', async () => {
+    const unknown = await C.client.json('POST', '/api/orders', {
+      payment_intent_id: 'pi_000000000000000000000000',
+      shipping_address: SHIPPING,
+    });
+    assert.equal(unknown.status, 400);
+    const legacy = await C.client.json('POST', '/api/orders', {
+      total: 1,
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(EXPENSIVE), quantity: 1, price_at_time: 1 }],
+    });
+    assert.equal(legacy.status, 400);
+  });
+
+  it("keeps orders private: B cannot read A's order; anonymous cannot list or create", async () => {
+    assert.equal((await B.client.json('GET', `/api/orders/${orderId}`)).status, 404);
+    assert.ok(
+      !(await B.client.json('GET', '/api/orders')).data!.orders.some((o: any) => o.id === orderId)
+    );
+    assert.equal((await A.client.json('GET', `/api/orders/${orderId}`)).status, 200);
+    assert.equal((await anon.json('GET', '/api/orders')).status, 401);
+    assert.equal(
+      (
+        await anon.json('POST', '/api/orders', {
+          payment_intent_id: paidIntent,
+          shipping_address: SHIPPING,
+        })
+      ).status,
+      401
+    );
+  });
+});
+
+// --- Stripe webhook: orders are recorded even if the browser never returns
+
+describe('stripe webhook', () => {
+  let D: Awaited<ReturnType<typeof createUser>>;
+
+  before(async () => {
+    D = await createUser('webhook');
+    createdUserIds.push(D.id);
+  });
+
+  async function paidIntent(client: Client, productId: string, quantity = 1) {
+    const intent = await client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(productId), quantity }],
+    });
+    assert.equal(intent.status, 200, JSON.stringify(intent.data));
+    const pi = await pay(piId(intent.data!.clientSecret));
+    assert.equal(pi.status, 'succeeded');
+    return pi;
+  }
+
+  const ordersFor = (paymentIntentId: string) =>
+    sql`select id, status, total, shipping_total, shipping_address from orders where stripe_payment_intent_id = ${paymentIntentId}`;
+
+  it('rejects an invalid signature (400) and records nothing', async () => {
+    const pi = await paidIntent(D.client, CHEAP.id);
+    const response = await sendWebhook(succeededEvent(pi.id, pi.metadata), false);
+    assert.equal(response.status, 400);
+    assert.equal((await ordersFor(pi.id)).length, 0);
+    // Record it through the browser path so this payment is not left without an order.
+    const browser = await D.client.json('POST', '/api/orders', { payment_intent_id: pi.id });
+    assert.equal(browser.status, 201);
+  });
+
+  it('acknowledges other event types without acting', async () => {
+    const response = await sendWebhook({
+      id: 'evt_test_other',
+      object: 'event',
+      type: 'charge.refunded',
+      data: { object: { id: 'ch_test' } },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.data.ignored, 'charge.refunded');
+  });
+
+  it('ignores payments that this checkout did not create', async () => {
+    const response = await sendWebhook(succeededEvent('pi_000000000000000000000000', {}));
+    assert.equal(response.status, 200);
+    assert.match(response.data.ignored, /not a checkout payment from this store/);
+  });
+
+  it('refuses unknown and unpaid PaymentIntents without asking Stripe to retry', async () => {
+    const unknown = await sendWebhook(
+      succeededEvent('pi_000000000000000000000000', { userId: D.id })
+    );
+    assert.equal(unknown.status, 200);
+    assert.equal(unknown.data.outcome, 'rejected');
+
+    const intent = await D.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(CHEAP.id), quantity: 1 }],
+    });
+    const unpaid = piId(intent.data!.clientSecret);
+    const response = await sendWebhook(succeededEvent(unpaid, { userId: D.id }));
+    assert.equal(response.status, 200);
+    assert.equal((await ordersFor(unpaid)).length, 0);
+  });
+
+  it('records the order when the browser never returns; the browser then gets ORDER_EXISTS', async () => {
+    const stockBefore = await stockOf(CHEAP.id);
+    const pi = await paidIntent(D.client, CHEAP.id, 2);
+
+    const response = await sendWebhook(succeededEvent(pi.id, pi.metadata));
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    assert.ok(response.data.order?.id);
+
+    const [order] = await ordersFor(pi.id);
+    assert.equal(order.status, 'processing');
+    assert.equal(order.total, '48.00'); // 2 × $20 + $8 shipping
+    assert.equal(order.shipping_total, '8.00');
+    assert.equal(order.shipping_address.fullName, 'Sec Test');
+    assert.equal(order.shipping_address.email, D.email);
+    assert.equal(await stockOf(CHEAP.id), stockBefore - 2);
+
+    const browser = await D.client.json('POST', '/api/orders', { payment_intent_id: pi.id });
+    assert.equal(browser.status, 409);
+    assert.equal(browser.data!.code, 'ORDER_EXISTS');
+    assert.equal(browser.data!.order.id, order.id);
+  });
+
+  it('records exactly one order under concurrent webhook retries and a browser return', async () => {
+    const stockBefore = await stockOf(CHEAP.id);
+    const pi = await paidIntent(D.client, CHEAP.id);
+    const event = succeededEvent(pi.id, pi.metadata);
+
+    const results = await Promise.all([
+      ...Array.from({ length: 4 }, () => sendWebhook(event)),
+      D.client.json('POST', '/api/orders', { payment_intent_id: pi.id }),
+    ]);
+    for (const result of results.slice(0, 4)) assert.equal(result.status, 200);
+    assert.equal((await ordersFor(pi.id)).length, 1);
+    assert.equal(await stockOf(CHEAP.id), stockBefore - 1, 'stock decremented once');
+  });
+});
+
+// --- Stock: the last unit can be sold only once
+
+describe('stock', () => {
+  let E: Awaited<ReturnType<typeof createUser>>;
+  let F: Awaited<ReturnType<typeof createUser>>;
+
+  before(async () => {
+    E = await createUser('stock-e');
+    F = await createUser('stock-f');
+    createdUserIds.push(E.id, F.id);
+  });
+
+  it('refunds the second buyer of the last unit instead of overselling', async () => {
+    const intents = await Promise.all(
+      [E, F].map((user) =>
+        user.client.json('POST', '/api/create-payment-intent', {
+          shipping_address: SHIPPING,
+          items: [{ variant_id: v(LAST_UNIT), quantity: 1 }],
+        })
+      )
+    );
+    const ids = intents.map((intent) => piId(intent.data!.clientSecret));
+    await Promise.all(ids.map((id) => pay(id)));
+
+    // E returns in the browser while F's webhook arrives at the same moment.
+    const [browser, webhook] = await Promise.all([
+      E.client.json('POST', '/api/orders', { payment_intent_id: ids[0] }),
+      sendWebhook(succeededEvent(ids[1], { userId: F.id })),
+    ]);
+    const outcomes = [
+      browser.status === 201 ? 'sold' : browser.data!.code,
+      webhook.data.order ? 'sold' : webhook.data.outcome,
+    ].sort();
+    assert.deepEqual(outcomes, ['REFUNDED_OUT_OF_STOCK', 'sold']);
+
+    assert.equal(await stockOf(LAST_UNIT), 0, 'never negative');
+    const rows = await sql`
+      select o.status, o.stripe_payment_intent_id as pi from orders o
+      join order_items i on i.order_id = o.id where i.product_id = ${LAST_UNIT}`;
+    assert.deepEqual(rows.map((row) => row.status).sort(), ['processing', 'refunded']);
+
+    const loser = rows.find((row) => row.status === 'refunded')!.pi as string;
+    const refunds = await stripe.refunds.list({ payment_intent: loser });
+    assert.equal(refunds.data.length, 1);
+    assert.equal(refunds.data[0].amount, 4800); // $40 + $8 shipping, in full
+  });
+
+  it('a sold-out piece cannot even start a checkout', async () => {
+    const response = await E.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(LAST_UNIT), quantity: 1 }],
+    });
+    assert.equal(response.status, 409);
+  });
+
+  it('the database refuses negative stock outright', async () => {
+    await assert.rejects(
+      sql`update product_variants set stock = -1 where product_id = ${LAST_UNIT}`,
+      /product_variants_stock_non_negative/
+    );
+  });
+});
+
+// --- Cart: guest bag merge and absolute quantities
+
+describe('cart', () => {
+  let G: Awaited<ReturnType<typeof createUser>>;
+
+  before(async () => {
+    G = await createUser('cart');
+    createdUserIds.push(G.id);
+  });
+
+  const cartOf = async (client: Client) =>
+    Object.fromEntries(
+      (await client.json('GET', '/api/cart')).data!.cart.map((line: any) => [
+        line.product.id,
+        line.quantity,
+      ])
+    );
+
+  it('setting a quantity on a line the server does not have yet creates it', async () => {
+    const response = await G.client.json('POST', '/api/cart', {
+      variant_id: v(CHEAP.id),
+      quantity: 3,
+      mode: 'set',
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await cartOf(G.client), { [CHEAP.id]: 3 });
+  });
+
+  it('merging a guest bag keeps the larger quantity of each piece and adds new ones', async () => {
+    const response = await G.client.json('POST', '/api/cart', {
+      mode: 'merge',
+      items: [
+        { variant_id: v(CHEAP.id), quantity: 2 }, // server already has 3 → stays 3
+        { variant_id: v(EXPENSIVE), quantity: 1 }, // new → added
+        { variant_id: '00000000-0000-4000-8000-000000000000', quantity: 1 }, // unknown → dropped
+      ],
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await cartOf(G.client), { [CHEAP.id]: 3, [EXPENSIVE]: 1 });
+
+    // Repeating the merge (another tab, a reload) changes nothing.
+    await G.client.json('POST', '/api/cart', {
+      mode: 'merge',
+      items: [{ variant_id: v(EXPENSIVE), quantity: 1 }],
+    });
+    assert.deepEqual(await cartOf(G.client), { [CHEAP.id]: 3, [EXPENSIVE]: 1 });
+  });
+
+  it('refuses unknown or malformed products instead of failing', async () => {
+    for (const productId of ['00000000-0000-4000-8000-000000000000', 'not-a-uuid']) {
+      const cart = await G.client.json('POST', '/api/cart', { variant_id: productId, quantity: 1 });
+      const wish = await G.client.json('POST', '/api/wishlist', { product_id: productId });
+      assert.ok([400, 404].includes(cart.status), `cart ${productId}: ${cart.status}`);
+      assert.ok([400, 404].includes(wish.status), `wishlist ${productId}: ${wish.status}`);
+    }
+  });
+
+  it('merge is scoped to the signed-in shopper', async () => {
+    assert.equal((await anon.json('POST', '/api/cart', { mode: 'merge', items: [] })).status, 401);
+  });
+});
+
+// --- Authorization
+
+describe('authorization', () => {
+  it('denies anonymous access to every user-scoped route', async () => {
+    for (const [method, path] of [
+      ['GET', '/api/me'],
+      ['PATCH', '/api/me'],
+      ['GET', '/api/cart'],
+      ['POST', '/api/cart'],
+      ['GET', '/api/wishlist'],
+      ['POST', '/api/wishlist'],
+      ['POST', '/api/checkout/quote'],
+    ]) {
+      const response = await anon.json(method, path, method === 'GET' ? undefined : {});
+      assert.equal(response.status, 401, `${method} ${path}`);
+    }
+  });
+
+  it('admin routes: anonymous 401, regular user 403, admin succeeds', async () => {
+    const calls: Array<[string, string, unknown?]> = [
+      ['POST', '/api/admin/products', { name: 'x', variants: [{ price: 1 }] }],
+      ['PATCH', `/api/admin/products/${EXPENSIVE}`, { name: 'x' }],
+      ['DELETE', `/api/admin/products/${EXPENSIVE}`],
+      [
+        'POST',
+        `/api/admin/variants/${v(EXPENSIVE)}/stock`,
+        { operation: 'remove', quantity: 1, reason: 'not allowed' },
+      ],
+      ['GET', '/api/admin/orders'],
+    ];
+    for (const [method, path, body] of calls) {
+      assert.equal((await anon.json(method, path, body)).status, 401, `anon ${method} ${path}`);
+      assert.equal((await B.client.json(method, path, body)).status, 403, `user ${method} ${path}`);
+    }
+    const [row] = await sql`select price from product_variants where product_id = ${EXPENSIVE}`;
+    assert.equal(row.price, '100.00', 'denied writes must not change the product');
+
+    const before = await stockOf(EXPENSIVE);
+    const adjusted = await ADMIN.client.json('POST', `/api/admin/variants/${v(EXPENSIVE)}/stock`, {
+      operation: 'add',
+      quantity: 1,
+      reason: 'authorization check',
+    });
+    assert.equal(adjusted.status, 200);
+    assert.equal(await stockOf(EXPENSIVE), before + 1);
+    assert.equal((await ADMIN.client.json('GET', '/api/admin/orders')).status, 200);
+  });
+
+  it("cross-user: B cannot read or change A's cart, wishlist or profile via ids", async () => {
+    await A.client.json('POST', '/api/cart', { variant_id: v(CHEAP.id), quantity: 2 });
+    await A.client.json('POST', '/api/wishlist', { product_id: CHEAP.id });
+
+    assert.equal((await B.client.json('GET', `/api/cart?user_id=${A.id}`)).data!.cart.length, 0);
+    await B.client.json('DELETE', `/api/cart?user_id=${A.id}`);
+    await B.client.json('POST', '/api/cart', {
+      user_id: A.id,
+      variant_id: v(EXPENSIVE),
+      quantity: 1,
+    });
+    const aCart = (await A.client.json('GET', '/api/cart')).data!.cart;
+    assert.deepEqual(
+      aCart.map((line: any) => [line.product.id, line.quantity]),
+      [[CHEAP.id, 2]]
+    );
+
+    assert.equal(
+      (await B.client.json('GET', `/api/wishlist?user_id=${A.id}`)).data!.wishlist.length,
+      0
+    );
+    await B.client.json('DELETE', `/api/wishlist?product_id=${CHEAP.id}&user_id=${A.id}`);
+    assert.equal((await A.client.json('GET', '/api/wishlist')).data!.wishlist.length, 1);
+
+    await B.client.json('PATCH', `/api/me?id=${A.id}`, {
+      id: A.id,
+      user_id: A.id,
+      full_name: 'Hijacked',
+    });
+    assert.equal((await A.client.json('GET', '/api/me')).data!.profile.full_name, 'Security a');
+    assert.equal((await B.client.json('GET', `/api/me?id=${A.id}`)).data!.user.id, B.id);
+  });
+
+  it('never returns password hashes', async () => {
+    const me = JSON.stringify((await A.client.json('GET', '/api/me')).data);
+    const session = JSON.stringify((await A.client.json('GET', '/api/auth/session')).data);
+    for (const body of [me, session]) {
+      assert.ok(!/scrypt\$|password_hash|passwordHash/.test(body));
+    }
+  });
+});
+
+// --- Authentication and sessions
+
+describe('authentication', () => {
+  it('rejects an invalid password with a generic error', async () => {
+    const result = await new Client().signIn(A.email, 'not-the-password');
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'credentials');
+  });
+
+  it('keeps a session across requests', async () => {
+    assert.equal((await A.client.json('GET', '/api/me')).status, 200);
+    assert.equal((await A.client.json('GET', '/api/me')).status, 200);
+  });
+
+  it('sign-out revokes the session: a copied cookie stops working', async () => {
+    const user = await createUser('logout');
+    createdUserIds.push(user.id);
+    const stolen = user.client.clone();
+    assert.equal((await stolen.json('GET', '/api/me')).status, 200);
+    await user.client.signOut();
+    assert.equal((await user.client.json('GET', '/api/me')).status, 401, 'signed-out client');
+    assert.equal(
+      (await stolen.json('GET', '/api/me')).status,
+      401,
+      'replayed cookie after sign-out'
+    );
+  });
+
+  it('a deleted profile loses access immediately', async () => {
+    const user = await createUser('deleted');
+    assert.equal((await user.client.json('GET', '/api/me')).status, 200);
+    await sql`delete from profiles where id = ${user.id}`;
+    assert.equal((await user.client.json('GET', '/api/me')).status, 401);
+  });
+});
+
+// --- Account recovery (emails are read from EMAIL_OUTBOX_FILE, written by the running server)
+
+const OUTBOX = process.env.EMAIL_OUTBOX_FILE;
+if (!OUTBOX)
+  throw new Error('Set EMAIL_OUTBOX_FILE in .env.local (the server must use the same file)');
+
+/** Emails to `to` whose text includes `match`, waiting briefly (they are sent after the response). */
+async function emailsTo(to: string, match: string, { since = 0, atLeast = 1 } = {}) {
+  let found: { subject: string; text: string }[] = [];
+  for (let attempt = 0; attempt < 50 && found.length < atLeast; attempt++) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, 100));
+    const lines = fs.existsSync(OUTBOX!) ? fs.readFileSync(OUTBOX!, 'utf8').split('\n') : [];
+    found = lines
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { to: string; subject: string; text: string; at: number })
+      .filter((email) => email.to === to && email.at >= since && email.text.includes(match));
+  }
+  return found;
+}
+
+/** The token from the newest email to `to` linking to `path`. */
+async function emailedToken(to: string, path: '/auth/reset' | '/auth/verify', since = 0) {
+  const email = (await emailsTo(to, path, { since })).pop();
+  if (!email) throw new Error(`No ${path} email for ${to}`);
+  return new URL(email.text.match(/https?:\/\/\S+/)![0]).searchParams.get('token')!;
+}
+
+async function requestReset(email: string) {
+  const since = Date.now();
+  const response = await new Client().json('POST', '/api/auth/password-reset', { email });
+  assert.equal(response.status, 202);
+  return emailedToken(email, '/auth/reset', since);
+}
+
+const emailVerified = async (client: Client) =>
+  (await client.json('GET', '/api/me')).data!.profile.email_verified as boolean;
+
+describe('account recovery', () => {
+  it('answers a reset request identically whether or not the account exists', async () => {
+    const known = await new Client().json('POST', '/api/auth/password-reset', { email: A.email });
+    const unknown = await new Client().json('POST', '/api/auth/password-reset', {
+      email: `nobody-${RUN}@store.test`,
+    });
+    assert.equal(known.status, 202);
+    assert.deepEqual([unknown.status, unknown.data], [known.status, known.data]);
+  });
+
+  it('resets the password once, signs out every session and verifies the email', async () => {
+    const user = await createUser('reset');
+    createdUserIds.push(user.id);
+    const stolen = user.client.clone();
+    assert.equal(await emailVerified(user.client), false);
+
+    const token = await requestReset(user.email);
+    const newPassword = password();
+    const reset = await new Client().json('POST', '/api/auth/password-reset/confirm', {
+      token,
+      password: newPassword,
+    });
+    assert.equal(reset.status, 200);
+
+    assert.equal((await stolen.json('GET', '/api/me')).status, 401, 'copied cookie after reset');
+    assert.equal((await user.client.json('GET', '/api/me')).status, 401, 'own session');
+    assert.equal((await new Client().signIn(user.email, user.password)).ok, false, 'old password');
+    const fresh = new Client();
+    assert.ok((await fresh.signIn(user.email, newPassword)).ok, 'new password');
+    assert.equal(await emailVerified(fresh), true);
+
+    const reused = await new Client().json('POST', '/api/auth/password-reset/confirm', {
+      token,
+      password: password(),
+    });
+    assert.equal(reused.status, 400);
+    assert.equal(reused.data!.code, 'INVALID_TOKEN');
+  });
+
+  it('rejects expired, superseded and made-up reset tokens', async () => {
+    const user = await createUser('reset-expiry');
+    createdUserIds.push(user.id);
+    const confirm = (token: string) =>
+      new Client().json('POST', '/api/auth/password-reset/confirm', {
+        token,
+        password: password(),
+      });
+
+    const first = await requestReset(user.email);
+    const second = await requestReset(user.email);
+    assert.equal((await confirm(first)).status, 400, 'superseded by a newer link');
+
+    await sql`update auth_tokens set expires_at = now() - interval '1 minute' where user_id = ${user.id}`;
+    assert.equal((await confirm(second)).status, 400, 'expired');
+    assert.equal((await confirm(randomBytes(32).toString('base64url'))).status, 400, 'made up');
+    assert.ok((await new Client().signIn(user.email, user.password)).ok, 'password unchanged');
+  });
+
+  it('verifies the email from the sign-up link, once', async () => {
+    const user = await createUser('verify');
+    createdUserIds.push(user.id);
+    const token = await emailedToken(user.email, '/auth/verify');
+    const verify = () => new Client().json('POST', '/api/auth/verify-email', { token });
+
+    assert.equal((await verify()).status, 200);
+    assert.equal(await emailVerified(user.client), true);
+    assert.equal((await verify()).status, 400, 'reused');
+  });
+
+  it('resends a verification link that replaces the old one', async () => {
+    const user = await createUser('verify-resend');
+    createdUserIds.push(user.id);
+    const original = await emailedToken(user.email, '/auth/verify');
+    const since = Date.now();
+    assert.equal((await user.client.json('POST', '/api/auth/verify-email/resend')).status, 202);
+    const replacement = await emailedToken(user.email, '/auth/verify', since);
+
+    const verify = (token: string) =>
+      new Client().json('POST', '/api/auth/verify-email', { token });
+    assert.equal((await verify(original)).status, 400, 'old link retired');
+    assert.equal((await verify(replacement)).status, 200);
+    const again = await user.client.json('POST', '/api/auth/verify-email/resend');
+    assert.equal(again.data!.alreadyVerified, true);
+    assert.equal((await anon.json('POST', '/api/auth/verify-email/resend')).status, 401);
+  });
+
+  it('signing out of all devices revokes every session but allows signing in again', async () => {
+    const user = await createUser('revoke-all');
+    createdUserIds.push(user.id);
+    const laptop = new Client();
+    assert.ok((await laptop.signIn(user.email, user.password)).ok);
+    const stolen = user.client.clone();
+
+    assert.equal((await user.client.json('POST', '/api/auth/sessions/revoke-all')).status, 200);
+    for (const client of [user.client, laptop, stolen]) {
+      assert.equal((await client.json('GET', '/api/me')).status, 401);
+    }
+    assert.ok((await new Client().signIn(user.email, user.password)).ok);
+    assert.equal((await anon.json('POST', '/api/auth/sessions/revoke-all')).status, 401);
+  });
+});
+
+// --- Studio order management
+
+/** A paid, recorded order of `quantity` cheap pieces for `user`. */
+async function placeOrder(user: { client: Client }, quantity: number) {
+  const intent = await user.client.json('POST', '/api/create-payment-intent', {
+    shipping_address: SHIPPING,
+    items: [{ variant_id: v(CHEAP.id), quantity }],
+  });
+  const id = piId(intent.data!.clientSecret);
+  await pay(id);
+  const order = await user.client.json('POST', '/api/orders', { payment_intent_id: id });
+  assert.equal(order.status, 201);
+  return { orderId: order.data!.order.id as string, paymentIntentId: id };
+}
+
+const setStatus = (client: Client, orderId: string, status: string) =>
+  client.json('PATCH', `/api/admin/orders/${orderId}`, { status });
+
+describe('admin orders', () => {
+  let H: Awaited<ReturnType<typeof createUser>>;
+
+  before(async () => {
+    H = await createUser('admin-orders');
+    createdUserIds.push(H.id);
+  });
+
+  it('is closed to customers and anonymous visitors', async () => {
+    const { orderId } = await placeOrder(H, 1);
+    assert.equal((await H.client.json('GET', '/api/admin/orders')).status, 403);
+    assert.equal((await anon.json('GET', '/api/admin/orders')).status, 401);
+    assert.equal((await setStatus(H.client, orderId, 'shipped')).status, 403);
+  });
+
+  it('lists orders by status and moves them forward only', async () => {
+    const { orderId } = await placeOrder(H, 1);
+    const listed = await ADMIN.client.json('GET', '/api/admin/orders?status=processing');
+    assert.ok(listed.data!.orders.some((order: { id: string }) => order.id === orderId));
+    assert.equal((await ADMIN.client.json('GET', '/api/admin/orders?status=bogus')).status, 400);
+
+    assert.equal((await setStatus(ADMIN.client, orderId, 'delivered')).status, 409, 'skip');
+    assert.equal((await setStatus(ADMIN.client, orderId, 'shipped')).status, 200);
+    assert.equal((await setStatus(ADMIN.client, orderId, 'cancelled')).status, 409, 'shipped');
+    assert.equal((await setStatus(ADMIN.client, orderId, 'delivered')).status, 200);
+    assert.equal((await setStatus(ADMIN.client, orderId, 'processing')).status, 409, 'backward');
+    assert.equal((await setStatus(ADMIN.client, orderId, 'completed')).status, 400);
+  });
+
+  it('cancelling refunds in full and restocks, once', async () => {
+    const before = await stockOf(CHEAP.id);
+    const { orderId, paymentIntentId } = await placeOrder(H, 2);
+    assert.equal(await stockOf(CHEAP.id), before - 2);
+
+    assert.equal((await setStatus(ADMIN.client, orderId, 'cancelled')).status, 200);
+    assert.equal((await setStatus(ADMIN.client, orderId, 'cancelled')).status, 200, 'retry');
+
+    assert.equal(await stockOf(CHEAP.id), before, 'restocked exactly once');
+    const refunds = await stripe.refunds.list({ payment_intent: paymentIntentId });
+    assert.equal(refunds.data.length, 1);
+    assert.equal(refunds.data[0].amount, 2 * CHEAP.cents + 800);
+    const [order] = await sql`select status from orders where id = ${orderId}`;
+    assert.equal(order.status, 'cancelled');
+
+    const ref = orderId.slice(0, 8).toUpperCase();
+    const subjects = (await emailsTo(H.email, orderId, { atLeast: 2 })).map((e) => e.subject);
+    assert.deepEqual(
+      subjects,
+      [`Your order ${ref}`, `Order ${ref} was cancelled`],
+      'one confirmation, one cancellation: the retry sends nothing'
+    );
+  });
+
+  it('answers 404 for unknown and malformed order ids', async () => {
+    const unknown = await setStatus(
+      ADMIN.client,
+      '00000000-0000-4000-8000-000000000000',
+      'shipped'
+    );
+    assert.equal(unknown.status, 404);
+    assert.equal((await setStatus(ADMIN.client, 'nope', 'shipped')).status, 404);
+  });
+});
+
+// --- Back-in-stock alerts
+
+describe('stock alerts', () => {
+  let W: Awaited<ReturnType<typeof createUser>>;
+
+  before(async () => {
+    W = await createUser('stock-alert');
+    createdUserIds.push(W.id);
+  });
+
+  const alertUrl = (productId: string) =>
+    `/api/products/${productId}/stock-alert?variant=${v(productId)}`;
+  /** Brings LAST_UNIT to `stock` through the studio's Add/Remove stock. */
+  const restock = async (stock: number) => {
+    const delta = stock - (await stockOf(LAST_UNIT));
+    if (delta === 0) return { status: 200 };
+    return ADMIN.client.json('POST', `/api/admin/variants/${v(LAST_UNIT)}/stock`, {
+      operation: delta > 0 ? 'add' : 'remove',
+      quantity: Math.abs(delta),
+      reason: 'test restock',
+    });
+  };
+
+  it('requires a session and a real product', async () => {
+    assert.equal((await anon.json('POST', alertUrl(LAST_UNIT))).status, 401);
+    assert.equal((await W.client.json('POST', alertUrl(randomUUID()))).status, 404);
+    assert.equal((await W.client.json('POST', alertUrl('nope'))).status, 404);
+  });
+
+  it('emails a waiting customer once when the piece is restocked', async () => {
+    await restock(0);
+    assert.equal((await W.client.json('POST', alertUrl(LAST_UNIT))).data!.subscribed, true);
+    assert.equal((await W.client.json('GET', alertUrl(LAST_UNIT))).data!.subscribed, true);
+
+    const since = Date.now();
+    assert.equal((await restock(2)).status, 200);
+    const emails = await emailsTo(W.email, `/products/${SLUG[LAST_UNIT]}`, { since });
+    assert.equal(emails.length, 1);
+    assert.match(emails[0].subject, /is back$/);
+    assert.equal((await W.client.json('GET', alertUrl(LAST_UNIT))).data!.subscribed, false);
+
+    await restock(3);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    assert.equal((await emailsTo(W.email, `/products/${SLUG[LAST_UNIT]}`, { since })).length, 1);
+    await restock(0);
+  });
+
+  it('can be withdrawn', async () => {
+    await W.client.json('POST', alertUrl(LAST_UNIT));
+    assert.equal((await W.client.json('DELETE', alertUrl(LAST_UNIT))).data!.subscribed, false);
+    assert.equal((await W.client.json('GET', alertUrl(LAST_UNIT))).data!.subscribed, false);
+  });
+});
+
+// --- Reviews: verified buyers only
+
+describe('reviews', () => {
+  let R: Awaited<ReturnType<typeof createUser>>;
+  let S: Awaited<ReturnType<typeof createUser>>;
+  const reviewsUrl = () => `/api/products/${CHEAP.id}/reviews`;
+
+  before(async () => {
+    R = await createUser('reviewer');
+    S = await createUser('not-a-buyer');
+    createdUserIds.push(R.id, S.id);
+  });
+
+  it('opens only once the reviewer’s order is delivered', async () => {
+    const review = { rating: 5, comment: 'Lovely weight.' };
+    assert.equal((await anon.json('PUT', reviewsUrl(), review)).status, 401);
+    assert.equal((await S.client.json('PUT', reviewsUrl(), review)).status, 403, 'never bought');
+
+    const { orderId } = await placeOrder(R, 1);
+    assert.equal((await R.client.json('PUT', reviewsUrl(), review)).status, 403, 'processing');
+    assert.equal((await R.client.json('GET', reviewsUrl())).data!.canReview, false);
+    await setStatus(ADMIN.client, orderId, 'shipped');
+    await setStatus(ADMIN.client, orderId, 'delivered');
+
+    assert.equal((await R.client.json('GET', reviewsUrl())).data!.canReview, true);
+    assert.equal((await R.client.json('PUT', reviewsUrl(), review)).status, 200);
+  });
+
+  it('validates the rating and keeps one review per customer', async () => {
+    for (const rating of [0, 6, 4.5, '5', null]) {
+      const response = await R.client.json('PUT', reviewsUrl(), { rating, comment: '' });
+      assert.equal(response.status, 400, `rating ${rating}`);
+    }
+    assert.equal((await R.client.json('PUT', reviewsUrl(), { rating: 3 })).status, 200);
+
+    const listed = await anon.json('GET', reviewsUrl());
+    const mine = listed.data!.reviews.filter((r: { author: string }) => r.author === 'Security');
+    assert.equal(mine.length, 1, 'replaced, not duplicated');
+    assert.equal(mine[0].rating, 3);
+    assert.equal(listed.data!.canReview, false);
+    assert.equal(listed.data!.canModerate, false);
+    assert.ok(!('userId' in mine[0]), 'no account ids in public reviews');
+  });
+
+  it('only the author or an administrator can remove a review', async () => {
+    const { reviews } = (await anon.json('GET', reviewsUrl())).data!;
+    const target = reviews.find((r: { author: string }) => r.author === 'Security');
+
+    assert.equal((await S.client.json('DELETE', reviewsUrl())).status, 404, 'has none of its own');
+    const forged = await S.client.json('DELETE', `${reviewsUrl()}?review=${target.id}`);
+    assert.equal(forged.status, 403);
+
+    const removed = await ADMIN.client.json('DELETE', `${reviewsUrl()}?review=${target.id}`);
+    assert.equal(removed.status, 200);
+    assert.equal((await R.client.json('DELETE', reviewsUrl())).status, 404, 'already gone');
+  });
+});
+
+// --- Variants, slugs and the product lifecycle (migration 0006)
+
+describe('variants and product lifecycle', () => {
+  let K: Awaited<ReturnType<typeof createUser>>;
+  const necklace = { id: randomUUID(), slug: `sec-${RUN}-necklace`, name: `Sec Necklace ${RUN}` };
+  const length = { short: randomUUID(), long: randomUUID(), retired: randomUUID() };
+  const archived = { id: randomUUID(), slug: `sec-${RUN}-archived`, variant: randomUUID() };
+  const draft = { id: randomUUID(), slug: `sec-${RUN}-draft`, variant: randomUUID() };
+
+  const variantStock = async (id: string) =>
+    (await sql`select stock from product_variants where id = ${id}`)[0].stock as number;
+
+  before(async () => {
+    K = await createUser('variants');
+    createdUserIds.push(K.id);
+    const [category] = await sql`select id from categories order by name limit 1`;
+    const insertPiece = (id: string, name: string, slug: string, status: string, option?: string) =>
+      sql`insert into products (id, name, slug, status, option1_name, imageurl, category_id)
+          values (${id}, ${name}, ${slug}, ${status}, ${option ?? null}, '/sample/placeholder.webp', ${category.id})`;
+    await insertPiece(necklace.id, necklace.name, necklace.slug, 'active', 'Length');
+    await insertPiece(archived.id, `Sec Archived ${RUN}`, archived.slug, 'archived');
+    await insertPiece(draft.id, `Sec Draft ${RUN}`, draft.slug, 'draft');
+    testProductIds.push(necklace.id, archived.id, draft.id);
+    await sql`insert into product_variants (id, product_id, option1_value, price, stock, is_active, position) values
+      (${length.short}, ${necklace.id}, '40 cm', 30.00, 2, true, 0),
+      (${length.long}, ${necklace.id}, '45 cm', 35.00, 0, true, 1),
+      (${length.retired}, ${necklace.id}, '50 cm', 1.00, 5, false, 2),
+      (${archived.variant}, ${archived.id}, null, 20.00, 5, true, 0),
+      (${draft.variant}, ${draft.id}, null, 20.00, 5, true, 0)`;
+  });
+
+  const checkout = (variantId: string, quantity = 1) =>
+    K.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: variantId, quantity }],
+    });
+
+  it('charges the chosen variant’s own price', async () => {
+    const response = await checkout(length.short);
+    assert.equal(response.status, 200);
+    const pi = await stripe.paymentIntents.retrieve(piId(response.data!.clientSecret));
+    assert.equal(pi.amount, 3000 + 800);
+    assert.equal(pi.metadata.lines_format, 'v1');
+    assert.ok(pi.metadata.lines_0.startsWith(length.short));
+  });
+
+  it('refuses a sold-out or retired variant, and drafts and archived pieces', async () => {
+    assert.equal((await checkout(length.long)).status, 409, 'sold out');
+    assert.equal((await checkout(length.retired)).status, 400, 'retired variant');
+    assert.equal((await checkout(archived.variant)).status, 400, 'archived piece');
+    assert.equal((await checkout(draft.variant)).status, 400, 'draft piece');
+    for (const variantId of [length.retired, archived.variant, draft.variant]) {
+      const cart = await K.client.json('POST', '/api/cart', { variant_id: variantId });
+      assert.equal(cart.status, 404, `cart ${variantId}`);
+    }
+  });
+
+  it('records the piece as named and priced at purchase, whatever happens to it later', async () => {
+    const intent = await checkout(length.short);
+    const id = piId(intent.data!.clientSecret);
+    await pay(id);
+    const order = await K.client.json('POST', '/api/orders', { payment_intent_id: id });
+    assert.equal(order.status, 201);
+    assert.equal(await variantStock(length.short), 1, 'the variant’s stock is decremented');
+
+    await sql`update products set name = 'Renamed' where id = ${necklace.id}`;
+    await sql`update product_variants set price = 99.00, option1_value = '41 cm' where id = ${length.short}`;
+    const { data } = await K.client.json('GET', `/api/orders/${order.data!.order.id}`);
+    const [item] = data!.order.items;
+    assert.deepEqual(
+      [item.product.name, item.variant, item.price, data!.order.customer_email],
+      [necklace.name, '40 cm', 30, K.email]
+    );
+    await sql`update products set name = ${necklace.name} where id = ${necklace.id}`;
+    await sql`update product_variants set price = 30.00, option1_value = '40 cm' where id = ${length.short}`;
+  });
+
+  it('still fulfils a payment started before variants (product-id lines)', async () => {
+    const amount = CHEAP.cents + 800;
+    const legacy = await stripe.paymentIntents.create({
+      amount,
+      currency: 'usd',
+      payment_method_types: ['card'],
+      shipping: {
+        name: 'Sec Test',
+        address: {
+          line1: '1 Test St',
+          city: 'Testville',
+          state: 'CA',
+          postal_code: '94105',
+          country: 'US',
+        },
+      },
+      metadata: {
+        userId: K.id,
+        line_count: '1',
+        shipping_cents: '800',
+        amount_cents: String(amount),
+        lines_0: `${CHEAP.id}:1:${CHEAP.cents}`,
+      },
+    });
+    await pay(legacy.id);
+    const order = await K.client.json('POST', '/api/orders', { payment_intent_id: legacy.id });
+    assert.equal(order.status, 201, JSON.stringify(order.data));
+    const [item] =
+      await sql`select variant_id from order_items where order_id = ${order.data!.order.id}`;
+    assert.equal(item.variant_id, v(CHEAP.id));
+  });
+
+  it('serves a piece at its slug and redirects its old id link permanently', async () => {
+    assert.equal((await fetch(`${BASE}/products/${necklace.slug}`)).status, 200);
+    const old = await fetch(`${BASE}/products/${necklace.id}`, { redirect: 'manual' });
+    assert.equal(old.status, 308);
+    assert.equal(
+      new URL(old.headers.get('location')!, BASE).pathname,
+      `/products/${necklace.slug}`
+    );
+  });
+
+  it('keeps an archived piece’s page, unbuyable and out of search; drafts are not found', async () => {
+    const page = await fetch(`${BASE}/products/${archived.slug}`);
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /No longer available/);
+    assert.match(html, /name="robots" content="noindex/);
+    assert.doesNotMatch(html, /Add to bag/);
+    assert.equal((await fetch(`${BASE}/products/${draft.slug}`)).status, 404);
+    assert.equal((await fetch(`${BASE}/products/${draft.id}`, { redirect: 'manual' })).status, 404);
+  });
+
+  it('deleting an account keeps its orders and reviews, detached from the account', async () => {
+    const leaving = await createUser('leaving');
+    const { orderId } = await placeOrder(leaving, 1);
+    await setStatus(ADMIN.client, orderId, 'shipped');
+    await setStatus(ADMIN.client, orderId, 'delivered');
+    const review = { rating: 4, comment: `Kept ${RUN}` };
+    const reviewsUrl = `/api/products/${CHEAP.id}/reviews`;
+    assert.equal((await leaving.client.json('PUT', reviewsUrl, review)).status, 200);
+
+    await sql`delete from profiles where id = ${leaving.id}`;
+    const [order] = await sql`select user_id, customer_email from orders where id = ${orderId}`;
+    assert.deepEqual({ ...order }, { user_id: null, customer_email: leaving.email });
+    assert.equal(
+      (await sql`select 1 from user_credentials where user_id = ${leaving.id}`).length,
+      0
+    );
+    assert.equal((await leaving.client.json('GET', '/api/me')).status, 401);
+    const { reviews } = (await anon.json('GET', reviewsUrl)).data!;
+    const kept = reviews.find((r: { comment: string }) => r.comment === review.comment);
+    assert.equal(kept?.author, 'A customer');
+  });
+
+  it('a collection that still has pieces cannot be deleted', async () => {
+    const [category] =
+      await sql`insert into categories (name, slug) values (${`Sec ${RUN}`}, ${`sec-${RUN}`}) returning id`;
+    testCategoryIds.push(category.id);
+    const piece = randomUUID();
+    testProductIds.push(piece);
+    await sql`insert into products (id, name, slug, imageurl, category_id)
+              values (${piece}, 'Sec piece', ${`sec-${RUN}-piece`}, '/sample/placeholder.webp', ${category.id})`;
+    await assert.rejects(sql`delete from categories where id = ${category.id}`, /foreign key/);
+  });
+});
+
+// --- Studio: product management (Checkpoint 2)
+
+describe('studio access', () => {
+  const pages = [
+    '/admin',
+    '/admin/products',
+    '/admin/products/new',
+    `/admin/products/${randomUUID()}`,
+  ];
+
+  it('sends visitors to sign in, shows customers nothing, lets administrators in', async () => {
+    for (const path of pages) {
+      const visitor = await new Client().page(path);
+      assert.equal(visitor.status, 307, `visitor ${path}`);
+      assert.match(visitor.headers.get('location') ?? '', /\/auth\?redirectTo=/);
+      assert.equal((await B.client.page(path)).status, 404, `customer ${path}`);
+    }
+    assert.equal((await ADMIN.client.page('/admin')).status, 200);
+    assert.equal((await ADMIN.client.page('/admin/products')).status, 200);
+    assert.equal(
+      (await ADMIN.client.page('/admin/dashboard')).status,
+      308,
+      'old address redirects'
+    );
+  });
+
+  it('ignores roles claimed by the browser', async () => {
+    const forged = await B.client.json('POST', '/api/admin/products', {
+      name: 'Forged',
+      variants: [{ price: 1 }],
+      role: 'admin',
+      isAdmin: true,
+    });
+    assert.equal(forged.status, 403);
+    const garbage = new Client();
+    garbage.jar.set('authjs.session-token', 'eyJhbGciOiJub25lIn0.eyJyb2xlIjoiYWRtaW4ifQ.');
+    assert.equal((await garbage.json('POST', '/api/admin/products', {})).status, 401);
+    assert.equal((await garbage.page('/admin')).status, 307);
+  });
+
+  it('a signed-out (revoked) administrator session loses the studio at once', async () => {
+    const admin = await createUser('admin-revoked');
+    createdUserIds.push(admin.id);
+    await sql`insert into user_roles (user_id, role_id) select ${admin.id}, id from roles where name = 'admin'`;
+    const copied = admin.client.clone();
+    assert.equal((await copied.page('/admin')).status, 200);
+    await admin.client.signOut();
+    assert.equal((await copied.page('/admin')).status, 307);
+    const write = await copied.json('POST', `/api/admin/variants/${v(CHEAP.id)}/stock`, {
+      operation: 'add',
+      quantity: 1,
+      reason: 'should fail',
+    });
+    assert.equal(write.status, 401);
+  });
+});
+
+describe('studio products', () => {
+  /** The editor's PATCH body for a product as stored now, with `changes` applied. */
+  async function editBody(productId: string, changes: Record<string, unknown> = {}) {
+    const [p] = await sql`
+      select name, slug, status, description, seo_title, seo_description, category_id,
+        is_featured, option1_name, option2_name,
+        to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as updated_at
+      from products where id = ${productId}`;
+    const variants = await sql`
+      select id, option1_value, option2_value, sku, price, is_active
+      from product_variants where product_id = ${productId} order by position, created_at`;
+    return {
+      name: p.name,
+      slug: p.slug,
+      status: p.status,
+      description: p.description ?? '',
+      seo_title: p.seo_title ?? '',
+      seo_description: p.seo_description ?? '',
+      category_id: p.category_id,
+      is_featured: p.is_featured ?? false,
+      options: [p.option1_name, p.option2_name].filter(Boolean),
+      variants: variants.map((row) => ({
+        id: row.id,
+        option1: row.option1_value,
+        option2: row.option2_value,
+        sku: row.sku ?? '',
+        price: row.price,
+        is_active: row.is_active,
+      })),
+      updated_at: p.updated_at,
+      ...changes,
+    };
+  }
+
+  const create = async (body: Record<string, unknown>) => {
+    const response = await ADMIN.client.json('POST', '/api/admin/products', body);
+    if (response.status === 201) testProductIds.push(response.data!.product.id);
+    return response;
+  };
+  const edit = (id: string, body: unknown) =>
+    ADMIN.client.json('PATCH', `/api/admin/products/${id}`, body);
+  const eventsFor = (id: string) =>
+    sql`select action, changes, reason, actor_id from admin_events where entity_id = ${id} or changes->>'product_id' = ${id} order by created_at`;
+
+  let piece: { id: string; slug: string };
+
+  it('creates a draft with options and variants, a generated slug and an activity record', async () => {
+    const response = await create({
+      name: `Studio Strand ${RUN}`,
+      options: ['Length'],
+      variants: [
+        { option1: '40 cm', price: '30', stock: 4, sku: `SEC-${RUN}-40` },
+        { option1: '45 cm', price: '35.50', stock: 0 },
+      ],
+    });
+    assert.equal(response.status, 201, JSON.stringify(response.data));
+    piece = response.data!.product;
+    assert.equal(piece.slug, `studio-strand-${RUN}`);
+    const [row] = await sql`select status, option1_name from products where id = ${piece.id}`;
+    assert.deepEqual({ ...row }, { status: 'draft', option1_name: 'Length' });
+    const variants =
+      await sql`select price, stock from product_variants where product_id = ${piece.id} order by position`;
+    assert.deepEqual(
+      variants.map((v) => [v.price, v.stock]),
+      [
+        ['30.00', 4],
+        ['35.50', 0],
+      ]
+    );
+    const [event] = await eventsFor(piece.id);
+    assert.equal(event.action, 'product.create');
+    assert.equal(event.actor_id, ADMIN.id);
+
+    const again = await create({ name: `Studio Strand ${RUN}`, variants: [{ price: 1 }] });
+    assert.equal(again.data!.product.slug, `studio-strand-${RUN}-2`, 'slug collision');
+  });
+
+  it('rejects invalid prices, stock, unknown fields and a taken slug or SKU', async () => {
+    const bad = async (body: Record<string, unknown>, field: string, status = 400) => {
+      const response = await create({ name: `Bad ${RUN}`, variants: [{ price: 5 }], ...body });
+      assert.equal(response.status, status, JSON.stringify(response.data));
+      assert.ok(response.data!.fields?.[field], `${field}: ${JSON.stringify(response.data)}`);
+    };
+    await bad({ variants: [{ price: '-1' }] }, 'variants.0.price');
+    await bad({ variants: [{ price: '0' }] }, 'variants.0.price');
+    await bad({ variants: [{ price: '1.999' }] }, 'variants.0.price');
+    await bad({ variants: [{ price: 5, stock: -3 }] }, 'variants.0.stock');
+    await bad({ variants: [{ price: 5, stock: 2.5 }] }, 'variants.0.stock');
+    await bad({ imageurl: 'https://evil.example/x.jpg' }, '_');
+    await bad({ slug: piece.slug }, 'slug', 409);
+    await bad({ variants: [{ price: 5, sku: `SEC-${RUN}-40` }] }, 'variants', 409);
+  });
+
+  it('refuses a stale edit without changing anything', async () => {
+    const body = await editBody(piece.id, { name: `Studio Strand ${RUN} (renamed)` });
+    assert.equal((await edit(piece.id, body)).status, 200);
+    const stale = await edit(piece.id, { ...body, name: 'Overwritten' });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.data!.code, 'STALE');
+    const [row] = await sql`select name from products where id = ${piece.id}`;
+    assert.equal(row.name, `Studio Strand ${RUN} (renamed)`);
+  });
+
+  it('records each change, refuses stock on saved variants and requires every variant', async () => {
+    const body = await editBody(piece.id);
+    body.variants[0].price = '32.00';
+    assert.equal((await edit(piece.id, body)).status, 200);
+    const events = await eventsFor(piece.id);
+    const update = events.filter((e) => e.action === 'product.update').pop()!;
+    assert.deepEqual(Object.values(update.changes.variants)[0], { price: ['30.00', '32.00'] });
+
+    const withStock = await editBody(piece.id);
+    (withStock.variants[0] as Record<string, unknown>).stock = 999;
+    assert.equal((await edit(piece.id, withStock)).status, 400);
+
+    const missing = await editBody(piece.id);
+    missing.variants = missing.variants.slice(1);
+    assert.equal((await edit(piece.id, missing)).status, 400);
+    assert.equal((await edit(piece.id, { ...(await editBody(piece.id)), owner: 'x' })).status, 400);
+  });
+
+  it('publishes with a collection, then locks the slug and never returns to draft', async () => {
+    const noCollection = await edit(
+      piece.id,
+      await editBody(piece.id, { status: 'active', category_id: null })
+    );
+    assert.equal(noCollection.status, 400);
+    const published = await edit(
+      piece.id,
+      await editBody(piece.id, { status: 'active', category_id: CATEGORY })
+    );
+    assert.equal(published.status, 200);
+    assert.equal(
+      (await eventsFor(piece.id)).filter((e) => e.action === 'product.publish').length,
+      1
+    );
+    assert.equal((await fetch(`${BASE}/products/${piece.slug}`)).status, 200);
+
+    const slugChange = await edit(piece.id, await editBody(piece.id, { slug: `moved-${RUN}` }));
+    assert.equal(slugChange.status, 409);
+    assert.ok(slugChange.data!.fields.slug);
+    const toDraft = await edit(piece.id, await editBody(piece.id, { status: 'draft' }));
+    assert.equal(toDraft.status, 409);
+  });
+
+  it('adjusts stock atomically, with a reason, never below zero', async () => {
+    const [variant] =
+      await sql`select id from product_variants where product_id = ${piece.id} order by position limit 1`;
+    const adjust = (operation: string, quantity: number, reason = 'counted the drawer') =>
+      ADMIN.client.json('POST', `/api/admin/variants/${variant.id}/stock`, {
+        operation,
+        quantity,
+        reason,
+      });
+    const stock = async () =>
+      (await sql`select stock from product_variants where id = ${variant.id}`)[0].stock as number;
+
+    assert.equal((await adjust('add', 1, '')).status, 400, 'reason required');
+    assert.equal((await adjust('add', 0)).status, 400);
+    assert.equal((await adjust('set', 5)).status, 400);
+    assert.equal((await adjust('add', 2)).status, 200);
+    assert.equal(await stock(), 6);
+    const tooMany = await adjust('remove', 7);
+    assert.equal(tooMany.status, 409);
+    assert.equal(await stock(), 6, 'nothing removed');
+
+    const before = (await eventsFor(piece.id)).length;
+    const races = await Promise.all(Array.from({ length: 10 }, () => adjust('remove', 1, 'race')));
+    assert.equal(races.filter((r) => r.status === 200).length, 6);
+    assert.equal(races.filter((r) => r.status === 409).length, 4);
+    assert.equal(await stock(), 0, 'never negative');
+    const logged = (await eventsFor(piece.id)).slice(before);
+    assert.equal(logged.length, 6, 'one record per change, none for refusals');
+    assert.ok(logged.every((e) => e.action === 'inventory.remove' && e.reason === 'race'));
+
+    const checkout = await B.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: variant.id, quantity: 1 }],
+    });
+    assert.equal(checkout.status, 409, 'checkout still refuses what is not in stock');
+  });
+
+  it('deletes a never-ordered piece, but keeps an ordered one and its history', async () => {
+    const draft = await create({ name: `Studio Delete ${RUN}`, variants: [{ price: 2 }] });
+    const deleted = await ADMIN.client.json(
+      'DELETE',
+      `/api/admin/products/${draft.data!.product.id}`
+    );
+    assert.equal(deleted.status, 200);
+    assert.equal(
+      (await sql`select 1 from products where id = ${draft.data!.product.id}`).length,
+      0
+    );
+    assert.equal((await eventsFor(draft.data!.product.id)).at(-1)!.action, 'product.delete');
+
+    const buyer = await createUser('delete-buyer');
+    createdUserIds.push(buyer.id);
+    await placeOrder(buyer, 1); // CHEAP now has an order, whatever ran before
+    const ordered = await ADMIN.client.json('DELETE', `/api/admin/products/${CHEAP.id}`);
+    assert.equal(ordered.status, 409);
+    assert.equal(ordered.data!.code, 'HAS_ORDERS');
+    assert.equal((await sql`select 1 from products where id = ${CHEAP.id}`).length, 1);
+    assert.equal(
+      (await ADMIN.client.json('DELETE', `/api/admin/products/${randomUUID()}`)).status,
+      404
+    );
+  });
+
+  it('archiving an ordered piece stops sales and keeps its orders intact', async () => {
+    const buyer = await createUser('archive-buyer');
+    createdUserIds.push(buyer.id);
+    // A dedicated piece, so archiving it does not disturb the shared fixtures.
+    const sold = await create({
+      name: `Studio Archive ${RUN}`,
+      status: 'active',
+      category_id: CATEGORY,
+      variants: [{ price: 12, stock: 3 }],
+    });
+    const soldId = sold.data!.product.id;
+    const [variant] = await sql`select id from product_variants where product_id = ${soldId}`;
+    const buy = () =>
+      buyer.client.json('POST', '/api/create-payment-intent', {
+        shipping_address: SHIPPING,
+        items: [{ variant_id: variant.id, quantity: 1 }],
+      });
+    const intent = piId((await buy()).data!.clientSecret);
+    await pay(intent);
+    const order = await buyer.client.json('POST', '/api/orders', { payment_intent_id: intent });
+    assert.equal(order.status, 201);
+
+    assert.equal((await ADMIN.client.json('DELETE', `/api/admin/products/${soldId}`)).status, 409);
+    const archived = await edit(
+      soldId,
+      await editBody(soldId, { status: 'archived', name: 'Renamed later' })
+    );
+    assert.equal(archived.status, 200);
+    assert.equal((await buy()).status, 400, 'archived pieces cannot be bought');
+
+    const recorded = (await buyer.client.json('GET', `/api/orders/${order.data!.order.id}`)).data!
+      .order;
+    assert.equal(
+      recorded.items[0].product.name,
+      `Studio Archive ${RUN}`,
+      'snapshot, not the new name'
+    );
+    assert.equal(recorded.items[0].price, 12);
+  });
+});
+
+// --- Studio: images and collections (Checkpoint 3)
+
+const STORAGE = Boolean(process.env.R2_BUCKET_NAME || process.env.LOCAL_MEDIA_DIR);
+const NO_STORAGE = STORAGE ? false : 'Image storage is not configured (R2_* or LOCAL_MEDIA_DIR)';
+
+/** A stored image URL (/media/...) on the server under test. */
+const media = (url: string) => new URL(url, BASE).toString();
+
+/** A multipart body with one `file` field (and optional extra fields). */
+function imageForm(bytes: Buffer, name: string, type: string, extra: Record<string, string> = {}) {
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(bytes)], { type }), name);
+  for (const [key, value] of Object.entries(extra)) form.append(key, value);
+  return form;
+}
+
+/** A plain PNG of the given size, made without any image library. */
+function png(width: number, height: number) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf: Buffer) => {
+    let c = 0xffffffff;
+    for (const byte of buf) c = crcTable[(c ^ byte) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(8 + data.length + 4);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc(body), 8 + data.length);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8; // bit depth
+  header[9] = 2; // truecolour
+  const rows = Buffer.alloc((width * 3 + 1) * height, 0xc8);
+  for (let y = 0; y < height; y++) rows[y * (width * 3 + 1)] = 0; // filter byte
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', header),
+    chunk('IDAT', zlib.deflateSync(rows)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+async function upload(client: Client, path: string, form: FormData) {
+  const response = await fetch(BASE + path, {
+    method: 'POST',
+    headers: {
+      cookie: [...client.jar].map(([k, v]) => `${k}=${v}`).join('; '),
+      'x-forwarded-for': client.ip,
+    },
+    body: form,
+  });
+  return { status: response.status, data: (await response.json().catch(() => null)) as any };
+}
+
+/**
+ * The image and collection suites act as a second administrator: the admin write limit (60 a
+ * minute) is per account, and the shared ADMIN has already spent much of it.
+ */
+let studioAdmin: Awaited<ReturnType<typeof createUser>>;
+before(async () => {
+  studioAdmin = await createUser('studio-admin');
+  createdUserIds.push(studioAdmin.id);
+  await sql`insert into user_roles (user_id, role_id) select ${studioAdmin.id}, id from roles where name = 'admin'`;
+});
+
+describe('studio images', () => {
+  let piece: string;
+  const images = { a: randomUUID(), b: randomUUID(), c: randomUUID() };
+  const mainOf = async () => {
+    const [row] = await sql`select imageurl from products where id = ${piece}`;
+    const primary =
+      await sql`select id from product_images where product_id = ${piece} and is_primary`;
+    return { imageurl: row.imageurl as string, primary: primary.map((r) => r.id) };
+  };
+
+  before(async () => {
+    piece = randomUUID();
+    testProductIds.push(piece);
+    await sql`insert into products (id, name, slug, imageurl, category_id)
+              values (${piece}, ${`Sec Images ${RUN}`}, ${`sec-${RUN}-images`}, '/sample/placeholder.webp', ${CATEGORY})`;
+    await sql`insert into product_variants (product_id, price, stock) values (${piece}, 10, 1)`;
+    // Repository images: they let the gallery rules be checked without file storage.
+    await sql`insert into product_images (id, product_id, image_url, is_primary, display_order) values
+      (${images.a}, ${piece}, '/products/bracelet-1.jpg', true, 1),
+      (${images.b}, ${piece}, '/products/bracelet-2.jpg', false, 2),
+      (${images.c}, ${piece}, '/products/necklace-1.jpg', false, 3)`;
+    await sql`update products set imageurl = '/products/bracelet-1.jpg' where id = ${piece}`;
+  });
+
+  it('is closed to visitors and customers', async () => {
+    const valid = png(300, 300);
+    for (const client of [anon, B.client]) {
+      const expected = client === anon ? 401 : 403;
+      assert.equal(
+        (
+          await upload(
+            client,
+            `/api/admin/products/${piece}/images`,
+            imageForm(valid, 'a.png', 'image/png')
+          )
+        ).status,
+        expected
+      );
+      assert.equal(
+        (await client.json('PATCH', `/api/admin/products/${piece}/images`, { order: [] })).status,
+        expected
+      );
+      assert.equal(
+        (await client.json('DELETE', `/api/admin/products/${piece}/images/${images.a}`)).status,
+        expected
+      );
+      assert.equal((await client.json('POST', '/api/admin/images/sweep')).status, expected);
+    }
+  });
+
+  it('rejects files that are not real images, whatever they are called', async () => {
+    const path = `/api/admin/products/${piece}/images`;
+    const cases: Array<[Buffer, string, string]> = [
+      [Buffer.from('<?php system($_GET["c"]); ?>'), 'photo.jpg', 'image/jpeg'],
+      [
+        Buffer.from(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><script>alert(1)</script></svg>'
+        ),
+        'logo.svg',
+        'image/svg+xml',
+      ],
+      [Buffer.from('%PDF-1.7\n'), 'scan.png', 'image/png'],
+      [png(100, 100), 'tiny.png', 'image/png'],
+    ];
+    for (const [bytes, name, type] of cases) {
+      const response = await upload(studioAdmin.client, path, imageForm(bytes, name, type));
+      assert.equal(response.status, 400, `${name}: ${JSON.stringify(response.data)}`);
+      assert.ok(response.data.fields.file, name);
+    }
+    const tooBig = await upload(
+      studioAdmin.client,
+      path,
+      imageForm(Buffer.alloc(5 * 1024 * 1024, 1), 'big.jpg', 'image/jpeg')
+    );
+    assert.equal(tooBig.status, 413);
+    const none = await studioAdmin.client.json('POST', path, {});
+    assert.equal(none.status, 400);
+    assert.equal(
+      (await sql`select count(*)::int as n from product_images where product_id = ${piece}`)[0].n,
+      3,
+      'nothing added'
+    );
+  });
+
+  it(
+    'without storage configured, a valid image is refused rather than half-saved',
+    { skip: STORAGE && 'storage is configured' },
+    async () => {
+      const response = await upload(
+        studioAdmin.client,
+        `/api/admin/products/${piece}/images`,
+        imageForm(png(300, 300), 'ok.png', 'image/png')
+      );
+      assert.equal(response.status, 503);
+      assert.equal(response.data.code, 'STORAGE_UNAVAILABLE');
+    }
+  );
+
+  it('reorders and sets the main image, keeping the shop’s cover in step', async () => {
+    const arrange = (body: unknown) =>
+      studioAdmin.client.json('PATCH', `/api/admin/products/${piece}/images`, body);
+    assert.equal(
+      (await arrange({ order: [images.a, images.b] })).status,
+      400,
+      'must list every image'
+    );
+    assert.equal((await arrange({ order: [images.a, images.b, images.c, images.c] })).status, 400);
+    assert.equal((await arrange({ order: [images.a, images.b, randomUUID()] })).status, 400);
+    assert.equal((await arrange({ order: [images.a, images.b, images.c], extra: 1 })).status, 400);
+
+    assert.equal(
+      (await arrange({ order: [images.c, images.a, images.b], primary: images.b })).status,
+      200
+    );
+    const rows =
+      await sql`select id from product_images where product_id = ${piece} order by display_order`;
+    assert.deepEqual(
+      rows.map((r) => r.id),
+      [images.c, images.a, images.b]
+    );
+    assert.deepEqual(await mainOf(), { imageurl: '/products/bracelet-2.jpg', primary: [images.b] });
+  });
+
+  it('removing the main image promotes the next; removing all restores the placeholder', async () => {
+    const remove = (id: string) =>
+      studioAdmin.client.json('DELETE', `/api/admin/products/${piece}/images/${id}`);
+    assert.equal((await remove(images.b)).status, 200);
+    assert.deepEqual(await mainOf(), { imageurl: '/products/necklace-1.jpg', primary: [images.c] });
+    assert.equal((await remove(randomUUID())).status, 404);
+    await remove(images.c);
+    await remove(images.a);
+    assert.deepEqual(await mainOf(), { imageurl: '/sample/placeholder.webp', primary: [] });
+    // Repository images are never deleted by the studio.
+    assert.equal((await fetch(`${BASE}/products/bracelet-2.jpg`)).status, 200);
+    const events =
+      await sql`select action from admin_events where entity_id = ${piece} order by created_at`;
+    assert.deepEqual(
+      events.map((e) => e.action),
+      ['image.arrange', 'image.remove', 'image.remove', 'image.remove']
+    );
+  });
+
+  it(
+    'uploads, replaces and deletes stored files, never one still in use',
+    { skip: NO_STORAGE },
+    async () => {
+      const path = `/api/admin/products/${piece}/images`;
+      const added = await upload(
+        studioAdmin.client,
+        path,
+        imageForm(png(640, 480), 'one.png', 'image/png')
+      );
+      assert.equal(added.status, 201, JSON.stringify(added.data));
+      const first = added.data.image;
+      assert.match(first.url, /^\/media\/development\/products\//);
+      assert.equal((await fetch(media(first.url))).headers.get('content-type'), 'image/webp');
+      assert.deepEqual((await mainOf()).imageurl, first.url, 'first image becomes the cover');
+
+      // Another piece refers to the same file: removing it here must not delete it.
+      const other = randomUUID();
+      testProductIds.push(other);
+      await sql`insert into products (id, name, slug, imageurl) values (${other}, 'Sec shared', ${`sec-${RUN}-shared`}, ${first.url})`;
+      const replaced = await upload(
+        studioAdmin.client,
+        path,
+        imageForm(png(500, 500), 'two.png', 'image/png', { replace: first.id })
+      );
+      assert.equal(replaced.status, 200);
+      assert.notEqual(replaced.data.image.url, first.url);
+      await new Promise((resolve) => setTimeout(resolve, 1500)); // cleanup runs after the response
+      assert.equal((await fetch(media(first.url))).status, 200, 'a file still in use is kept');
+
+      await studioAdmin.client.json('DELETE', `${path}/${first.id}`);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      assert.equal(
+        (await fetch(media(replaced.data.image.url), { cache: 'no-store' })).status,
+        404,
+        'an unused file is deleted'
+      );
+    }
+  );
+});
+
+describe('studio collections', () => {
+  const created: string[] = [];
+  const createCollection = async (body: Record<string, unknown>) => {
+    const response = await studioAdmin.client.json('POST', '/api/admin/categories', body);
+    if (response.status === 201) {
+      created.push(response.data!.category.id);
+      testCategoryIds.push(response.data!.category.id);
+    }
+    return response;
+  };
+
+  it('is closed to visitors and customers', async () => {
+    for (const client of [anon, B.client]) {
+      const expected = client === anon ? 401 : 403;
+      assert.equal(
+        (await client.json('POST', '/api/admin/categories', { name: 'x' })).status,
+        expected
+      );
+      assert.equal(
+        (await client.json('PUT', '/api/admin/categories', { order: [] })).status,
+        expected
+      );
+      assert.equal(
+        (await client.json('PATCH', `/api/admin/categories/${CATEGORY}`, { name: 'x' })).status,
+        expected
+      );
+      assert.equal(
+        (await client.json('DELETE', `/api/admin/categories/${CATEGORY}`)).status,
+        expected
+      );
+      assert.equal((await client.page('/admin/categories')).status, client === anon ? 307 : 404);
+    }
+  });
+
+  it('creates collections with unique URLs, at the end of the shop order', async () => {
+    const first = await createCollection({ name: `Sec Rings ${RUN}`, description: 'Bands' });
+    assert.equal(first.status, 201);
+    assert.equal(first.data!.category.slug, `sec-rings-${RUN}`);
+    const again = await createCollection({ name: `Sec Rings ${RUN}` });
+    assert.equal(again.data!.category.slug, `sec-rings-${RUN}-2`);
+    const taken = await createCollection({ name: 'Other', slug: `sec-rings-${RUN}` });
+    assert.equal(taken.status, 409);
+    assert.equal((await createCollection({ name: '', sort_order: 1 })).status, 400);
+    const [last] = await sql`select id from categories order by sort_order desc, name desc limit 1`;
+    assert.equal(last.id, created[1]);
+  });
+
+  it('reorders the shop’s collections and requires every collection once', async () => {
+    const original = (await sql`select id from categories order by sort_order, name`).map(
+      (r) => r.id as string
+    );
+    const reversed = [...original].reverse();
+    assert.equal(
+      (await studioAdmin.client.json('PUT', '/api/admin/categories', { order: reversed.slice(1) }))
+        .status,
+      400
+    );
+    assert.equal(
+      (await studioAdmin.client.json('PUT', '/api/admin/categories', { order: reversed })).status,
+      200
+    );
+    const shop = (await anon.json('GET', '/api/catalogue')).data!.categories.map(
+      (c: { id: string }) => c.id
+    );
+    assert.deepEqual(shop, reversed, 'the shop uses the studio order');
+    await studioAdmin.client.json('PUT', '/api/admin/categories', { order: original });
+  });
+
+  it('locks a collection’s URL while it has pieces on sale', async () => {
+    const id = created[0];
+    const piece = randomUUID();
+    testProductIds.push(piece);
+    await sql`insert into products (id, name, slug, status, imageurl, category_id)
+              values (${piece}, 'Sec ring', ${`sec-${RUN}-ring`}, 'active', '/sample/placeholder.webp', ${id})`;
+    const moved = await studioAdmin.client.json('PATCH', `/api/admin/categories/${id}`, {
+      name: `Sec Rings ${RUN}`,
+      slug: `sec-moved-${RUN}`,
+    });
+    assert.equal(moved.status, 409);
+    assert.ok(moved.data!.fields.slug);
+    const renamed = await studioAdmin.client.json('PATCH', `/api/admin/categories/${id}`, {
+      name: `Sec Bands ${RUN}`,
+    });
+    assert.equal(renamed.status, 200);
+  });
+
+  it('refuses to delete a collection with pieces unless they are moved in the same step', async () => {
+    const [full, empty] = created;
+    const refused = await studioAdmin.client.json('DELETE', `/api/admin/categories/${full}`);
+    assert.equal(refused.status, 409);
+    assert.equal(refused.data!.code, 'HAS_PRODUCTS');
+    assert.equal(
+      (await studioAdmin.client.json('DELETE', `/api/admin/categories/${full}?move_to=${full}`))
+        .status,
+      400
+    );
+
+    const deleted = await studioAdmin.client.json(
+      'DELETE',
+      `/api/admin/categories/${full}?move_to=${empty}`
+    );
+    assert.equal(deleted.status, 200);
+    assert.equal((await sql`select 1 from categories where id = ${full}`).length, 0);
+    const [piece] = await sql`select category_id from products where slug = ${`sec-${RUN}-ring`}`;
+    assert.equal(piece.category_id, empty, 'pieces moved, none left without a collection');
+    const [event] =
+      await sql`select changes from admin_events where entity_id = ${full} and action = 'category.delete'`;
+    assert.equal(event.changes.moved_products_to, empty);
+  });
+
+  it('collection images use the same checks as product images', async () => {
+    const path = `/api/admin/categories/${created[1]}/image`;
+    const bad = await upload(
+      studioAdmin.client,
+      path,
+      imageForm(Buffer.from('not an image'), 'x.jpg', 'image/jpeg')
+    );
+    assert.equal(bad.status, 400);
+    if (!STORAGE) {
+      const good = await upload(
+        studioAdmin.client,
+        path,
+        imageForm(png(300, 300), 'c.png', 'image/png')
+      );
+      assert.equal(good.status, 503);
+    }
+  });
+});
+
+// --- Studio: store settings and discount codes
+
+describe('store settings', () => {
+  let original: Record<string, any> | null;
+  before(async () => {
+    const [row] = await sql`select settings from store_settings where id = 1`;
+    original = row?.settings ?? null;
+  });
+  after(async () => {
+    // Put the shop back as it was, through the API so the settings cache is cleared too.
+    const { DEFAULT_SETTINGS, withDefaults } = await import('../../app/lib/settings');
+    const restore = original ? withDefaults(original) : DEFAULT_SETTINGS;
+    await studioAdmin.client.json('PUT', '/api/admin/settings', restore);
+    if (!original) await sql`delete from store_settings where id = 1`;
+  });
+
+  /** The settings the studio would send: the document the editor page was given. */
+  async function current() {
+    const [row] = await sql`select settings from store_settings where id = 1`;
+    const { DEFAULT_SETTINGS, withDefaults } = await import('../../app/lib/settings');
+    return row ? withDefaults(row.settings) : DEFAULT_SETTINGS;
+  }
+
+  it('is closed to visitors and customers', async () => {
+    const body = await current();
+    assert.equal((await anon.json('PUT', '/api/admin/settings', body)).status, 401);
+    assert.equal((await B.client.json('PUT', '/api/admin/settings', body)).status, 403);
+    assert.equal((await B.client.page('/admin/settings')).status, 404);
+  });
+
+  it('refuses unknown fields and invalid values, naming each field', async () => {
+    const body = { ...(await current()), isAdmin: true, contactEmail: 'nope' };
+    const response = await studioAdmin.client.json('PUT', '/api/admin/settings', body);
+    assert.equal(response.status, 400);
+    assert.match(response.data!.fields._, /isAdmin/);
+    assert.ok(response.data!.fields.contactEmail);
+  });
+
+  it('saves, shows the new name on the shop at once, and escapes it', async () => {
+    const name = `Sec <b>Shop</b> ${RUN}`;
+    const body = { ...(await current()), name };
+    const response = await studioAdmin.client.json('PUT', '/api/admin/settings', body);
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    const html = await (await fetch(`${BASE}/about`, { cache: 'no-store' })).text();
+    assert.ok(html.includes(`Sec &lt;b&gt;Shop&lt;/b&gt; ${RUN}`), 'new name rendered, escaped');
+    assert.ok(!html.includes(`<b>Shop</b> ${RUN}`), 'never as markup');
+    const [event] =
+      await sql`select changes from admin_events where action = 'settings.update' and actor_id = ${studioAdmin.id} order by created_at desc limit 1`;
+    assert.deepEqual(event.changes.sections, ['name']);
+  });
+});
+
+describe('discount codes', () => {
+  let discountAdmin: Awaited<ReturnType<typeof createUser>>;
+  let buyer: Awaited<ReturnType<typeof createUser>>;
+  const CODE = `SEC${RUN}`.toUpperCase();
+  const created: string[] = [];
+
+  const rule = (overrides: Record<string, unknown> = {}) => ({
+    code: CODE,
+    kind: 'percent',
+    value: 10,
+    minSubtotalCents: 0,
+    startsAt: null,
+    endsAt: null,
+    maxRedemptions: null,
+    isActive: true,
+    ...overrides,
+  });
+
+  before(async () => {
+    discountAdmin = await createUser('discount-admin');
+    buyer = await createUser('discount-buyer');
+    createdUserIds.push(discountAdmin.id, buyer.id);
+    await sql`insert into user_roles (user_id, role_id) select ${discountAdmin.id}, id from roles where name = 'admin'`;
+  });
+  after(async () => {
+    if (created.length) await sql`delete from discounts where id = any(${created})`;
+  });
+
+  const create = async (body: Record<string, unknown>) => {
+    const response = await discountAdmin.client.json('POST', '/api/admin/discounts', body);
+    if (response.status === 201) created.push(response.data!.discount.id);
+    return response;
+  };
+  const quote = (code: string, quantity = 5) =>
+    buyer.client.json('POST', '/api/checkout/quote', {
+      items: [{ variant_id: v(CHEAP.id), quantity }],
+      discount_code: code,
+    });
+
+  it('is closed to visitors and customers', async () => {
+    assert.equal((await anon.json('POST', '/api/admin/discounts', rule())).status, 401);
+    assert.equal((await B.client.json('POST', '/api/admin/discounts', rule())).status, 403);
+    assert.equal(
+      (await B.client.json('PATCH', `/api/admin/discounts/${randomUUID()}`, rule())).status,
+      403
+    );
+    assert.equal((await B.client.page('/admin/discounts')).status, 404);
+    assert.equal((await anon.json('POST', '/api/checkout/quote', {})).status, 401);
+  });
+
+  it('creates codes with validated rules, unique codes, and an activity record', async () => {
+    const response = await create(rule({ code: CODE.toLowerCase() }));
+    assert.equal(response.status, 201, JSON.stringify(response.data));
+    const [row] = await sql`select code from discounts where id = ${response.data!.discount.id}`;
+    assert.equal(row.code, CODE, 'stored upper-case');
+    const duplicate = await create(rule());
+    assert.equal(duplicate.status, 409);
+    assert.ok(duplicate.data!.fields.code);
+    const bad = await create(rule({ code: 'x', value: 500, redemptions: 99 }));
+    assert.equal(bad.status, 400);
+    assert.ok(bad.data!.fields.code && bad.data!.fields.value && bad.data!.fields._);
+    const [event] =
+      await sql`select action from admin_events where entity_id = ${response.data!.discount.id}`;
+    assert.equal(event.action, 'discount.create');
+  });
+
+  it('prices a code on the server: discount first, then shipping on the discounted subtotal', async () => {
+    // 5 × $20 = $100; 10% off = $10; $90 is under the free-shipping threshold: + $8.
+    const response = await quote(CODE.toLowerCase());
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    assert.deepEqual(response.data, {
+      subtotal: '100.00',
+      shipping: '8.00',
+      discount: { code: CODE, amount: '10.00' },
+      amount: '98.00',
+    });
+  });
+
+  it('answers every unusable code the same way', async () => {
+    const off = await create(rule({ code: `${CODE}OFF`, isActive: false }));
+    const ended = await create(
+      rule({
+        code: `${CODE}END`,
+        startsAt: '2020-01-01T00:00:00.000Z',
+        endsAt: '2020-02-01T00:00:00.000Z',
+      })
+    );
+    assert.equal(off.status, 201);
+    assert.equal(ended.status, 201);
+    const answers = await Promise.all(
+      [`${CODE}OFF`, `${CODE}END`, `NOPE${RUN}`, '<script>'].map((code) => quote(code))
+    );
+    for (const answer of answers) assert.equal(answer.status, 400);
+    assert.equal(new Set(answers.map((answer) => answer.data!.error)).size, 1);
+  });
+
+  it('records the discount on the order, counts the redemption, and stops at the limit', async () => {
+    const limited = await create(rule({ code: `${CODE}ONE`, maxRedemptions: 1 }));
+    const intent = await buyer.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(CHEAP.id), quantity: 5 }],
+      discount_code: `${CODE}ONE`,
+      discount_cents: 9999, // ignored: amounts never come from the browser
+    });
+    assert.equal(intent.status, 200, JSON.stringify(intent.data));
+    assert.equal(intent.data!.amount, '98.00');
+    const id = piId(intent.data!.clientSecret);
+    await pay(id);
+    const order = await buyer.client.json('POST', '/api/orders', {
+      payment_intent_id: id,
+      shipping_address: SHIPPING,
+    });
+    assert.equal(order.status, 201, JSON.stringify(order.data));
+    const [row] =
+      await sql`select discount_code, discount_total, total from orders where stripe_payment_intent_id = ${id}`;
+    assert.equal(row.discount_code, `${CODE}ONE`);
+    assert.equal(Number(row.discount_total), 10);
+    assert.equal(Number(row.total), 98);
+    const [counted] =
+      await sql`select redemptions from discounts where id = ${limited.data!.discount.id}`;
+    assert.equal(counted.redemptions, 1);
+    assert.equal((await quote(`${CODE}ONE`)).status, 400, 'used up');
+  });
+
+  it('refuses an order whose PaymentIntent discount was altered after pricing', async () => {
+    const intent = await buyer.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(CHEAP.id), quantity: 5 }],
+      discount_code: CODE,
+    });
+    const id = piId(intent.data!.clientSecret);
+    // Someone with the secret key inflates the recorded discount; the paid amount no longer adds up.
+    await stripe.paymentIntents.update(id, { metadata: { discount_cents: '5000' } });
+    await pay(id);
+    const order = await buyer.client.json('POST', '/api/orders', {
+      payment_intent_id: id,
+      shipping_address: SHIPPING,
+    });
+    assert.equal(order.status, 400);
+    const rows =
+      await sql`select count(*)::int as n from orders where stripe_payment_intent_id = ${id}`;
+    assert.equal(rows[0].n, 0);
+  });
+});
+
+// --- Rate limiting (enforced, with Retry-After)
+
+describe('rate limiting', () => {
+  it('locks password sign-in for an account after 10 attempts, even with the right password', async () => {
+    const user = await createUser('ratelimit'); // its successful sign-in is attempt 1
+    createdUserIds.push(user.id);
+    for (let attempt = 2; attempt <= 10; attempt++) {
+      const result = await new Client().signIn(user.email, 'wrong-password');
+      assert.equal(result.code, 'credentials', `attempt ${attempt}`);
+    }
+    const blocked = await new Client().signIn(user.email, user.password);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, 'rate_limited');
+  });
+
+  it('limits sign-in attempts per IP across accounts after 20', async () => {
+    const client = new Client();
+    for (let attempt = 1; attempt <= 20; attempt++) {
+      const result = await client.signIn(`nobody-${RUN}-${attempt}@store.test`, 'whatever-123');
+      assert.equal(result.code, 'credentials', `attempt ${attempt}`);
+    }
+    assert.equal(
+      (await client.signIn(`nobody-${RUN}-21@store.test`, 'whatever-123')).code,
+      'rate_limited'
+    );
+  });
+
+  it('limits sign-up per IP (5 per hour)', async () => {
+    const client = new Client();
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      assert.equal((await client.json('POST', '/api/auth/signup', { email: 'bad' })).status, 400);
+    }
+    const blocked = await client.json('POST', '/api/auth/signup', { email: 'bad' });
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+  });
+
+  it('limits password reset requests per email (3 per hour)', async () => {
+    const email = `nobody-rl-${RUN}@store.test`;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const response = await new Client().json('POST', '/api/auth/password-reset', { email });
+      assert.equal(response.status, 202, `attempt ${attempt}`);
+    }
+    const blocked = await new Client().json('POST', '/api/auth/password-reset', { email });
+    assert.equal(blocked.status, 429);
+  });
+
+  it('limits contact submissions per IP (5 per 10 minutes)', async () => {
+    const client = new Client();
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      assert.equal((await client.json('POST', '/api/contact', {})).status, 400);
+    }
+    assert.equal((await client.json('POST', '/api/contact', {})).status, 429);
+  });
+
+  it('limits order recording per user (10 per 10 minutes)', async () => {
+    const user = await createUser('orders-rl');
+    createdUserIds.push(user.id);
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      const response = await user.client.json('POST', '/api/orders', { payment_intent_id: 'bad' });
+      assert.equal(response.status, 400, `attempt ${attempt}`);
+    }
+    assert.equal(
+      (await user.client.json('POST', '/api/orders', { payment_intent_id: 'bad' })).status,
+      429
+    );
+  });
+});

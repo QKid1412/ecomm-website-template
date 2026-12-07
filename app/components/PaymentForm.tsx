@@ -1,0 +1,73 @@
+'use client';
+
+import { useState } from 'react';
+import { PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
+import { toast } from 'sonner';
+
+import { formatPrice } from '@/app/lib/format';
+import { Spinner } from '@/app/components/ui/spinner';
+import { Button } from '@/app/components/ui/button';
+
+interface PaymentFormProps {
+  amount: number;
+  onSuccess: () => void;
+  onCancel: () => void;
+}
+
+/**
+ * Renders inside the <Elements> provider created by the checkout page, which
+ * already owns the PaymentIntent — this component only confirms it.
+ */
+export default function PaymentForm({ amount, onSuccess, onCancel }: PaymentFormProps) {
+  const stripe = useStripe();
+  const elements = useElements();
+  const [isProcessing, setIsProcessing] = useState(false);
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!stripe || !elements) return;
+
+    setIsProcessing(true);
+
+    try {
+      const { error } = await stripe.confirmPayment({
+        elements,
+        confirmParams: {
+          return_url: `${window.location.origin}/payment-success`,
+        },
+      });
+
+      // A resolved promise with an error means the payment was not redirected.
+      if (error) {
+        toast.error(error.message || 'We could not take that payment');
+      } else {
+        onSuccess();
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'We could not take that payment');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-8">
+      <div className="border border-border bg-surface p-5 sm:p-6">
+        <PaymentElement />
+      </div>
+
+      <div className="space-y-3">
+        <Button type="submit" size="lg" full disabled={!stripe || isProcessing}>
+          {isProcessing ? (
+            <Spinner size="sm" tone="inverse" label="Processing payment" />
+          ) : (
+            `Pay ${formatPrice(amount)}`
+          )}
+        </Button>
+        <Button type="button" variant="subtle" full onClick={onCancel} disabled={isProcessing}>
+          Back to shipping
+        </Button>
+      </div>
+    </form>
+  );
+}

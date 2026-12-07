@@ -1,0 +1,91 @@
+# Ecommerce website template
+
+**A complete online store you can make your own without editing code.**
+
+Clone it, deploy it with one command, and run the shop from its admin studio: the store name,
+theme, every visitor-facing text, products and their images, collections, stock, discount codes,
+orders and shipping. Nothing in the code names a brand; a fresh install opens as a neutral sample
+store you replace from the studio.
+
+Built with **Next.js 15** (App Router), **React 19**, **TypeScript**, **Tailwind CSS**,
+**Neon Postgres** + **Drizzle**, **Auth.js**, **Stripe**, **Cloudflare R2** and **Resend**.
+Deploys to **Vercel** with [vibe-deploy](deployment-guide.md#deploy-with-vibe-deploy), custom
+domain included.
+
+## Start here
+
+1. **Use this template** on GitHub (or fork it), then clone your copy.
+2. **Run it locally** ([development-guide.md](development-guide.md#local-setup)):
+   `cp .env.example .env.local`, add a Neon database URL and `AUTH_SECRET`, then
+   `npm install && npm run db:migrate && npm run db:seed && npm run dev`.
+3. **Make it yours:** sign up with the email you put in `OWNER_EMAIL`, confirm it, and open
+   `/admin`. Set the name, theme and texts under **Settings**; replace the sample products under
+   **Products**; add codes under **Discounts**.
+4. **Deploy** ([deployment-guide.md](deployment-guide.md)): `vibe-deploy deploy` creates the
+   GitHub repository, Vercel project, Neon database, Stripe webhook, R2 bucket and Resend sender,
+   sets every environment variable and runs the migrations.
+5. **Add your domain:** `npm run domain:add -- shop.example.com`, create the DNS records it
+   prints, then `vibe-deploy deploy` once more.
+6. **Optional: a theme of your own** — see [customization-guide.md](customization-guide.md), or
+   ask an AI coding agent: *"Read customization-guide.md and add a theme called `harbour`: navy,
+   sand and a coral accent."*
+
+| Doc | For |
+| --- | --- |
+| [deployment-guide.md](deployment-guide.md) | vibe-deploy, custom domains, Stripe live mode, email, costs |
+| [customization-guide.md](customization-guide.md) | Settings, themes, fonts, texts, adding a theme preset |
+| [development-guide.md](development-guide.md) | Local setup, architecture, tests, extending |
+| [SECURITY.md](SECURITY.md) | What is protected and how; reporting a problem |
+| [ROADMAP.md](ROADMAP.md) | Status, known limitations, ideas |
+
+## What's included
+
+**Storefront**
+
+- Home page with configurable hero, highlights, "how we work" steps, a pull quote and promises
+- Shop with filters and sorting, collections, product pages with galleries, options
+  (e.g. colour, size) and per-variant stock, related products and structured data (JSON-LD)
+- Search, wishlist, cart drawer, free-shipping progress, saved bag across devices
+- Checkout with Stripe Payment Element, discount codes, saved addresses
+- Accounts: email + password (with email confirmation and password reset) and optional Google
+  sign-in; order history; reviews from customers whose order was delivered; back-in-stock alerts
+- SEO: per-page metadata, canonical URLs, sitemap, robots, Open Graph
+
+**Admin studio** (`/admin`)
+
+- **Overview:** sales, low stock and recent activity
+- **Products:** create, edit, publish, archive; options and variants; SKUs; images (upload,
+  reorder, replace); stock changes only by add/remove with a reason; preview before publishing
+- **Collections:** create, rename, reorder, cover images
+- **Orders:** status changes, cancel with automatic refund and restock
+- **Discounts:** percent or fixed codes with minimum order, start/end dates and usage limits
+- **Settings:** store name, tagline, announcement bar, contact email, theme (4 presets, accent
+  colour, heading/body fonts) with live preview, every home/about/policy text, shipping rates, SEO
+- An activity log of every studio change
+
+**Built to be safe by default**
+
+- Prices, discounts and shipping are always computed on the server and verified against what
+  Stripe charged; the browser only ever sends product ids, quantities and a code
+- Rate limits, revocable sessions, CSRF-safe auth, strict input validation, images re-encoded
+  on upload, private image bucket
+- A security test suite that runs the real app against a development database
+
+## Commands
+
+| Command | Does |
+| --- | --- |
+| `npm run dev` | Development server on <http://localhost:3000> |
+| `npm run build` / `npm start` | Production build / serve it |
+| `npm run typecheck` · `lint` · `format` | Checks |
+| `npm test` | Unit tests (no database or network) |
+| `npm run test:security` | Security suite against a running dev server and a development database |
+| `npm run db:migrate` | Apply migrations |
+| `npm run db:seed` | Add the sample catalogue (idempotent) |
+| `npm run db:grant-admin -- <email>` | Make an account an admin (`--revoke` to undo) |
+| `npm run db:verify` | Check the database matches the schema |
+| `npm run domain:add -- <domain>` | Connect a custom domain on Vercel |
+
+## License
+
+[MIT](LICENSE)
