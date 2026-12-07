@@ -803,9 +803,9 @@ export async function removeProductImage(actor: Actor, productId: string, imageI
 export async function referencedImageUrls(urls: string[]) {
   if (urls.length === 0) return new Set<string>();
   const { rows } = await db.execute<{ url: string }>(sql`
-    select image_url as url from ${productImages} where image_url = any(${urls})
-    union select imageurl from ${products} where imageurl = any(${urls})
-    union select image from ${categories} where image = any(${urls})`);
+    select image_url as url from ${productImages} where image_url in ${urls}
+    union select imageurl from ${products} where imageurl in ${urls}
+    union select image from ${categories} where image in ${urls}`);
   return new Set(rows.map((row) => row.url));
 }
 

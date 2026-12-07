@@ -448,9 +448,11 @@ describe('orders require a verified payment', () => {
       payment_method_types: ['card'],
       metadata: {
         userId: C.id,
+        lines_format: 'v1',
         line_count: '1',
+        shipping_cents: '0',
         amount_cents: '100',
-        lines_0: `${EXPENSIVE}:1:10000`,
+        lines_0: `${v(EXPENSIVE)}:1:10000`,
       },
     });
     await pay(forged.id);
@@ -1276,38 +1278,6 @@ describe('variants and product lifecycle', () => {
     await sql`update product_variants set price = 30.00, option1_value = '40 cm' where id = ${length.short}`;
   });
 
-  it('still fulfils a payment started before variants (product-id lines)', async () => {
-    const amount = CHEAP.cents + 800;
-    const legacy = await stripe.paymentIntents.create({
-      amount,
-      currency: 'usd',
-      payment_method_types: ['card'],
-      shipping: {
-        name: 'Sec Test',
-        address: {
-          line1: '1 Test St',
-          city: 'Testville',
-          state: 'CA',
-          postal_code: '94105',
-          country: 'US',
-        },
-      },
-      metadata: {
-        userId: K.id,
-        line_count: '1',
-        shipping_cents: '800',
-        amount_cents: String(amount),
-        lines_0: `${CHEAP.id}:1:${CHEAP.cents}`,
-      },
-    });
-    await pay(legacy.id);
-    const order = await K.client.json('POST', '/api/orders', { payment_intent_id: legacy.id });
-    assert.equal(order.status, 201, JSON.stringify(order.data));
-    const [item] =
-      await sql`select variant_id from order_items where order_id = ${order.data!.order.id}`;
-    assert.equal(item.variant_id, v(CHEAP.id));
-  });
-
   it('serves a piece at its slug and redirects its old id link permanently', async () => {
     assert.equal((await fetch(`${BASE}/products/${necklace.slug}`)).status, 200);
     const old = await fetch(`${BASE}/products/${necklace.id}`, { redirect: 'manual' });
@@ -1761,10 +1731,10 @@ describe('studio images', () => {
     await sql`insert into product_variants (product_id, price, stock) values (${piece}, 10, 1)`;
     // Repository images: they let the gallery rules be checked without file storage.
     await sql`insert into product_images (id, product_id, image_url, is_primary, display_order) values
-      (${images.a}, ${piece}, '/products/bracelet-1.jpg', true, 1),
-      (${images.b}, ${piece}, '/products/bracelet-2.jpg', false, 2),
-      (${images.c}, ${piece}, '/products/necklace-1.jpg', false, 3)`;
-    await sql`update products set imageurl = '/products/bracelet-1.jpg' where id = ${piece}`;
+      (${images.a}, ${piece}, '/sample/mug-sand.webp', true, 1),
+      (${images.b}, ${piece}, '/sample/bowl.webp', false, 2),
+      (${images.c}, ${piece}, '/sample/candle-fig.webp', false, 3)`;
+    await sql`update products set imageurl = '/sample/mug-sand.webp' where id = ${piece}`;
   });
 
   it('is closed to visitors and customers', async () => {
@@ -1863,20 +1833,20 @@ describe('studio images', () => {
       rows.map((r) => r.id),
       [images.c, images.a, images.b]
     );
-    assert.deepEqual(await mainOf(), { imageurl: '/products/bracelet-2.jpg', primary: [images.b] });
+    assert.deepEqual(await mainOf(), { imageurl: '/sample/bowl.webp', primary: [images.b] });
   });
 
   it('removing the main image promotes the next; removing all restores the placeholder', async () => {
     const remove = (id: string) =>
       studioAdmin.client.json('DELETE', `/api/admin/products/${piece}/images/${id}`);
     assert.equal((await remove(images.b)).status, 200);
-    assert.deepEqual(await mainOf(), { imageurl: '/products/necklace-1.jpg', primary: [images.c] });
+    assert.deepEqual(await mainOf(), { imageurl: '/sample/candle-fig.webp', primary: [images.c] });
     assert.equal((await remove(randomUUID())).status, 404);
     await remove(images.c);
     await remove(images.a);
     assert.deepEqual(await mainOf(), { imageurl: '/sample/placeholder.webp', primary: [] });
     // Repository images are never deleted by the studio.
-    assert.equal((await fetch(`${BASE}/products/bracelet-2.jpg`)).status, 200);
+    assert.equal((await fetch(`${BASE}/sample/bowl.webp`)).status, 200);
     const events =
       await sql`select action from admin_events where entity_id = ${piece} order by created_at`;
     assert.deepEqual(
