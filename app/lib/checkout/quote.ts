@@ -13,11 +13,12 @@ import { priceCartLines } from './pricing';
  */
 async function applyDiscountCode(
   input: unknown,
-  subtotal: number
+  subtotal: number,
+  userId: string
 ): Promise<AppliedDiscount | null> {
   if (input === undefined || input === null || input === '') return null;
   const code = normalizeCode(input);
-  const rule = code ? await findDiscountByCode(code) : null;
+  const rule = code ? await findDiscountByCode(code, userId) : null;
   const applied = rule ? discountFor(rule, subtotal) : null;
   if (!rule || !applied?.ok) {
     const error = applied && !applied.ok ? applied.error : UNUSABLE;
@@ -28,11 +29,12 @@ async function applyDiscountCode(
 
 /**
  * What an order costs, worked out only from the database and the store's settings: prices from
- * the catalogue, the discount from its stored rule, shipping on the discounted subtotal.
+ * the catalogue, the discount from its stored rule, shipping on the discounted subtotal. A code
+ * held by other customers' checkouts up to its limit is refused; the customer's own hold is not.
  */
-export async function quoteOrder(lines: CartLine[], discountCode: unknown) {
+export async function quoteOrder(lines: CartLine[], discountCode: unknown, userId: string) {
   const [priced, settings] = await Promise.all([priceCartLines(lines), getSettings()]);
-  const discount = await applyDiscountCode(discountCode, priced.subtotalCents);
+  const discount = await applyDiscountCode(discountCode, priced.subtotalCents, userId);
   const afterDiscount = priced.subtotalCents - (discount?.cents ?? 0);
   const shippingCents = shippingFor(afterDiscount, settings.shipping);
   const amountCents = afterDiscount + shippingCents;

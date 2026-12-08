@@ -15,8 +15,8 @@ vibe-deploy, custom domain included.
   PaymentIntent if you need it.
 - **Shipping is one flat rate** with an optional free-shipping threshold; no zones, weights or
   carrier rates.
-- **Discount usage limits** can be exceeded by checkouts already in progress when the limit is
-  reached (the redemption count stays exact).
+- **Discount limits are per code, not per customer.** A code's usage limit is strict (see
+  SECURITY.md), but one customer can use a code on several orders.
 - **One admin role**: every admin can do everything.
 - **English interface.** Visitor-facing store texts are editable; interface wording (buttons,
   errors) is in the code.

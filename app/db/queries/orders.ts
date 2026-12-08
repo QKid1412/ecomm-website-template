@@ -1,7 +1,15 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 
 import { db } from '@/app/db';
-import { adminEvents, orderItems, orders, products, productVariants } from '@/app/db/schema';
+import {
+  adminEvents,
+  discountRedemptions,
+  discounts,
+  orderItems,
+  orders,
+  products,
+  productVariants,
+} from '@/app/db/schema';
 import { centsToDecimal } from '@/app/lib/checkout/money';
 import type { AppliedDiscount, EncodedLine } from '@/app/lib/checkout/payment';
 import type { OrderStatus } from '@/app/lib/order-status';
@@ -9,7 +17,7 @@ import { getProductImage, PLACEHOLDER_IMAGE } from '@/app/lib/utils';
 import { variantLabel, variantOptions, type VariantOption } from '@/app/lib/variants';
 
 import { getProductsByIds } from './catalogue';
-import { redeemDiscount } from './discounts';
+import { redeemStatements, releaseReservation } from './discount-reservations';
 
 export class DuplicatePaymentError extends Error {
   constructor() {
@@ -145,9 +153,12 @@ export async function createOrder(input: {
         }))
       ),
       ...decrements,
-      // Counted with the order it paid for; a refunded order is recorded without stock or use.
-      ...(input.discount && (input.decrementStock ?? true)
-        ? [redeemDiscount(input.discount.id)]
+      // Counted with the order it paid for; a refunded order is recorded without stock or use,
+      // and gives its reservation back.
+      ...(input.discount
+        ? (input.decrementStock ?? true)
+          ? redeemStatements(input.discount.id, input.stripePaymentIntentId, input.userId)
+          : [releaseReservation(input.stripePaymentIntentId)]
         : []),
     ]);
   } catch (error) {
@@ -383,6 +394,24 @@ export async function moveOrder(
           returning v.id
         )`
       : sql``;
+  // A cancelled or refunded order gives its use of a discount code back.
+  const release =
+    to === 'cancelled' || to === 'refunded'
+      ? sql`,
+        released as (
+          update ${discountRedemptions} r set status = 'released', updated_at = now()
+          from ${orders} o
+          where o.id in (select id from moved)
+            and r.payment_intent_id = o.stripe_payment_intent_id
+            and r.status = 'redeemed'
+          returning r.discount_id
+        ),
+        uncounted as (
+          update ${discounts} d set redemptions = greatest(d.redemptions - 1, 0), updated_at = now()
+          from released where d.id = released.discount_id
+          returning d.id
+        )`
+      : sql``;
   const { rows } = await db.execute(sql`
     with moved as (
       update ${orders} set status = ${to}, updated_at = now()${stamps}
@@ -394,7 +423,7 @@ export async function moveOrder(
         ${changes}::jsonb, ${details.reason ?? null}
       from moved
       returning id
-    )${restock}
+    )${restock}${release}
     select id from moved`);
   return rows.length === 1;
 }

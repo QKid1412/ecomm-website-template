@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import type Stripe from 'stripe';
 
 import { db } from '@/app/db';
+import { releaseReservation } from '@/app/db/queries/discount-reservations';
 import {
   createOrder,
   DuplicatePaymentError,
@@ -23,7 +24,8 @@ import { notifyCustomer, notifyOwner } from './status';
  * column makes it idempotent. If stock ran out between checkout and payment, the payment is
  * refunded (idempotently) and recorded as a refunded order. A payment already refunded in full
  * (in Stripe) is never recorded; a verified payment that cannot be recorded (no address, account
- * gone) is refunded rather than kept without an order.
+ * gone) is refunded rather than kept without an order. A payment that ends without a paid order
+ * gives its discount reservation back.
  */
 export async function fulfilPaymentIntent(paymentIntentId: string, userId: string) {
   const paymentIntent: Stripe.PaymentIntent = await stripe.paymentIntents
@@ -45,6 +47,7 @@ export async function fulfilPaymentIntent(paymentIntentId: string, userId: strin
         order: existing,
       });
     }
+    await releaseReservation(paymentIntent.id);
     throw new HttpError(409, 'This payment has been refunded, so no order was placed.', {
       code: 'PAYMENT_REFUNDED',
     });
@@ -57,6 +60,7 @@ export async function fulfilPaymentIntent(paymentIntentId: string, userId: strin
   if (!address || !profile) {
     // Paid and verified, but nothing to ship to or no account to file it under: give it back.
     await refundInFull(paymentIntent.id, `unrecordable-${paymentIntent.id}`, 'unrecordable');
+    await releaseReservation(paymentIntent.id);
     console.error(
       `Refunded ${paymentIntent.id}: ${address ? 'account gone' : 'no shipping address'}`
     );
@@ -104,6 +108,7 @@ export async function fulfilPaymentIntent(paymentIntentId: string, userId: strin
       `unfulfillable-${paymentIntent.id}`,
       'out_of_stock'
     );
+    await releaseReservation(paymentIntent.id);
     // A line that could not be resolved (its variant is gone) cannot be recorded; the refund stands.
     if (order.items.length === 0) {
       console.error(`Refunded ${paymentIntent.id}; order not recorded (variant removed)`);

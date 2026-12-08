@@ -15,7 +15,6 @@
     "test:security": "tsx --test --test-concurrency=1 tests/security/*.test.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "db:push": "drizzle-kit push",
     "db:seed": "tsx app/db/seed.ts",
     "db:seed-test-users": "tsx app/db/seed-test-users.ts",
     "db:grant-admin": "tsx app/db/grant-admin.ts",

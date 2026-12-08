@@ -99,11 +99,17 @@ class Client {
   }
 
   /** A request with a raw body of the given type (a CSV upload, say). */
-  async send(method: string, path: string, body: string, contentType: string) {
+  async send(
+    method: string,
+    path: string,
+    body: string,
+    contentType: string,
+    extraHeaders: Record<string, string> = {}
+  ) {
     const response = await fetch(BASE + path, {
       method,
       redirect: 'manual',
-      headers: this.headers({ 'content-type': contentType }),
+      headers: this.headers({ 'content-type': contentType, ...extraHeaders }),
       body,
     });
     this.store(response);
@@ -2676,6 +2682,159 @@ describe('discount codes', () => {
       await sql`select count(*)::int as n from orders where stripe_payment_intent_id = ${id}`;
     assert.equal(rows[0].n, 0);
   });
+
+  const startPayment = (user: { client: Client }, code: string) =>
+    user.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(CHEAP.id), quantity: 1 }],
+      discount_code: code,
+    });
+  const reservation = async (paymentIntentId: string) =>
+    (
+      await sql`select status from discount_redemptions where payment_intent_id = ${paymentIntentId}`
+    )[0]?.status as string | undefined;
+  const shoppers = async (count: number, label: string) => {
+    const users = await Promise.all(
+      Array.from({ length: count }, (_, i) => createUser(`${label}-${i}`))
+    );
+    createdUserIds.push(...users.map((user) => user.id));
+    return users;
+  };
+
+  it('holds the last uses of a limited code for one checkout each, even under a race', async () => {
+    const code = `${CODE}RACE`;
+    assert.equal((await create(rule({ code, maxRedemptions: 2 }))).status, 201);
+    const racers = await shoppers(6, 'discount-racer');
+    const answers = await Promise.all(racers.map((racer) => startPayment(racer, code)));
+    const won = answers.filter((answer) => answer.status === 200);
+    assert.equal(won.length, 2, JSON.stringify(answers.map((answer) => answer.status)));
+    for (const lost of answers.filter((answer) => answer.status !== 200)) {
+      assert.equal(lost.status, 400);
+      assert.ok(lost.data!.fields.discount_code);
+    }
+    const [{ held, other }] = await sql`
+      select count(*) filter (where r.status = 'reserved')::int as held,
+             count(*) filter (where r.status <> 'reserved')::int as other
+      from discount_redemptions r join discounts d on d.id = r.discount_id
+      where d.code = ${code}`;
+    assert.equal(held, 2);
+    assert.equal(other, 0, 'a refused checkout leaves no reservation');
+  });
+
+  it('gives a held use back when the customer starts over, and when their order is cancelled', async () => {
+    const code = `${CODE}HOLD`;
+    const limited = await create(rule({ code, maxRedemptions: 1 }));
+    assert.equal(limited.status, 201);
+    const [first, second] = await shoppers(2, 'discount-holder');
+
+    const opening = await startPayment(first, code);
+    assert.equal(opening.status, 200, JSON.stringify(opening.data));
+    const openingId = piId(opening.data!.clientSecret);
+    assert.equal(await reservation(openingId), 'reserved');
+    assert.equal((await startPayment(second, code)).status, 400, 'the only use is held');
+
+    // Back to shipping and on to payment again: the earlier hold gives way to the new one.
+    const again = await startPayment(first, code);
+    assert.equal(again.status, 200, JSON.stringify(again.data));
+    const againId = piId(again.data!.clientSecret);
+    assert.equal(await reservation(openingId), 'released');
+    assert.equal((await stripe.paymentIntents.retrieve(openingId)).status, 'canceled');
+
+    await pay(againId);
+    const order = await first.client.json('POST', '/api/orders', { payment_intent_id: againId });
+    assert.equal(order.status, 201, JSON.stringify(order.data));
+    assert.equal(await reservation(againId), 'redeemed');
+    const counted = async () =>
+      (await sql`select redemptions from discounts where id = ${limited.data!.discount.id}`)[0]
+        .redemptions as number;
+    assert.equal(await counted(), 1);
+    assert.equal((await startPayment(second, code)).status, 400, 'used up');
+
+    const cancelled = await setStatus(discountAdmin.client, order.data!.order.id, 'cancelled');
+    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.data));
+    assert.equal(await reservation(againId), 'released');
+    assert.equal(await counted(), 0, 'a cancelled order gives its use back');
+    assert.equal((await startPayment(second, code)).status, 200);
+  });
+
+  it('releases a hold left open too long, cancelling its payment first', async () => {
+    const code = `${CODE}LATE`;
+    assert.equal((await create(rule({ code, maxRedemptions: 1 }))).status, 201);
+    const [idle, next] = await shoppers(2, 'discount-idle');
+    const stale = await startPayment(idle, code);
+    assert.equal(stale.status, 200);
+    const staleId = piId(stale.data!.clientSecret);
+    await sql`update discount_redemptions set expires_at = now() - interval '1 minute' where payment_intent_id = ${staleId}`;
+
+    const fresh = await startPayment(next, code);
+    assert.equal(fresh.status, 200, JSON.stringify(fresh.data));
+    assert.equal(await reservation(staleId), 'released');
+    assert.equal((await stripe.paymentIntents.retrieve(staleId)).status, 'canceled');
+    await assert.rejects(pay(staleId), 'a released hold cannot be paid');
+  });
+
+  it('keeps a hold whose payment already went through', async () => {
+    const code = `${CODE}PAID`;
+    assert.equal((await create(rule({ code, maxRedemptions: 1 }))).status, 201);
+    const [payer, next] = await shoppers(2, 'discount-payer');
+    const paying = await startPayment(payer, code);
+    const payingId = piId(paying.data!.clientSecret);
+    await pay(payingId); // paid, but the order has not been recorded yet
+    await sql`update discount_redemptions set expires_at = now() - interval '1 minute' where payment_intent_id = ${payingId}`;
+    assert.equal((await startPayment(next, code)).status, 400, 'the paid hold still counts');
+    assert.equal(await reservation(payingId), 'reserved');
+    const order = await payer.client.json('POST', '/api/orders', { payment_intent_id: payingId });
+    assert.ok([200, 201].includes(order.status), JSON.stringify(order.data));
+    assert.equal(await reservation(payingId), 'redeemed');
+  });
+});
+
+// --- Cross-site requests and response headers
+
+describe('cross-site requests and headers', () => {
+  it('refuses API writes from another site, and accepts the store itself', async () => {
+    const shopper = await createUser('origin-shopper');
+    createdUserIds.push(shopper.id);
+    const body = JSON.stringify({ variant_id: v(CHEAP.id), quantity: 1, mode: 'set' });
+    const write = (origin: string) =>
+      shopper.client.send('POST', '/api/cart', body, 'application/json', { origin });
+    assert.equal((await write('https://evil.example')).status, 403);
+    assert.equal((await write('null')).status, 403);
+    const own = await write(new URL(BASE).origin);
+    assert.equal(own.status, 200, await own.text());
+    // The store's own account routes under /api/auth are covered too.
+    const revoke = await shopper.client.send(
+      'POST',
+      '/api/auth/sessions/revoke-all',
+      '{}',
+      'application/json',
+      {
+        origin: 'https://evil.example',
+      }
+    );
+    assert.equal(revoke.status, 403);
+    assert.equal((await shopper.client.json('GET', '/api/me')).status, 200, 'still signed in');
+    // Reads are unaffected.
+    const read = await shopper.client.page('/api/cart', { origin: 'https://evil.example' });
+    assert.equal(read.status, 200);
+  });
+
+  it('sends the security headers on pages, API answers and redirects', async () => {
+    const responses = [
+      await anon.page('/'),
+      await anon.page('/api/catalogue'),
+      await anon.page('/account'), // redirects to sign-in
+    ];
+    assert.ok([302, 303, 307].includes(responses[2].status));
+    for (const response of responses) {
+      assert.equal(response.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+      assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+      const csp = response.headers.get('content-security-policy') ?? '';
+      assert.match(csp, /frame-ancestors 'self'/);
+      assert.match(csp, /object-src 'none'/);
+      assert.match(response.headers.get('permissions-policy') ?? '', /camera=\(\)/);
+    }
+  });
 });
 
 // --- Studio order detail, fulfilment and inventory
@@ -2759,12 +2918,14 @@ describe('studio order fulfilment', () => {
       );
       assert.equal(page.status, 200, q);
       assert.ok(page.text.includes(ref), q);
+      assert.ok(page.text.includes(orderId), `${q} links the order`);
     }
     const none = await html(
       fulfilAdmin.client,
       `/admin/orders?status=all&q=${encodeURIComponent('%')}`
     );
-    assert.ok(!none.text.includes(ref), 'search text is literal');
+    // The full id, not the short reference: eight hex digits can turn up elsewhere in a page.
+    assert.ok(!none.text.includes(orderId), 'search text is literal');
     assert.equal((await fulfilAdmin.client.page('/admin/orders?status=bogus&page=-3')).status, 200);
   });
 

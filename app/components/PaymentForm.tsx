@@ -40,7 +40,11 @@ export default function PaymentForm({ amount, onSuccess, onCancel, billing }: Pa
       });
 
       // A resolved promise with an error means the payment was not redirected.
-      if (error) {
+      if (error?.payment_intent?.status === 'canceled') {
+        // Left open too long: a discount code it held was given back, so start a fresh payment.
+        toast.error('This payment timed out. Continue to payment again to finish your order.');
+        onCancel();
+      } else if (error) {
         toast.error(error.message || 'We could not take that payment');
       } else {
         onSuccess();

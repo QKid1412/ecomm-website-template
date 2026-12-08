@@ -4,6 +4,8 @@
  * log (instrumentation.ts). Errors break the store; warnings are worth fixing.
  */
 
+import { isTrustProxy } from './client-ip';
+
 export type Env = Record<string, string | undefined>;
 
 export interface EnvProblem {
@@ -188,6 +190,11 @@ export function checkEnv(env: Env, options: { production?: boolean } = {}): EnvR
         ? 'Missing: order, password-reset and confirmation emails cannot be sent'
         : 'Not set: emails go to EMAIL_OUTBOX_FILE or the terminal'
     );
+  }
+
+  // Self-hosting behind proxies
+  if (set(env, 'TRUST_PROXY') && !isTrustProxy(env.TRUST_PROXY!)) {
+    error('TRUST_PROXY', 'Expected the number of proxies in front of the app (1–10)');
   }
 
   // Development only

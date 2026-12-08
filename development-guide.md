@@ -76,12 +76,14 @@ and catalogue tags and revalidates every page.
 2. `quoteOrder` prices the lines from the database, applies the discount rule, and charges
    shipping (from Settings) on the discounted subtotal.
 3. `/api/create-payment-intent` creates the Stripe PaymentIntent for exactly that amount and
-   stores the lines, discount and shipping in its metadata.
+   stores the lines, discount and shipping in its metadata. A discount code is reserved for that
+   PaymentIntent (`discount_redemptions`, see `app/db/queries/discount-reservations.ts`); if
+   the code's last use went to another checkout, the PaymentIntent is cancelled unstarted.
 4. After payment, the order is recorded twice-safely: by the checkout page (`POST /api/orders`)
    and by the Stripe webhook, whichever comes first. Both verify the PaymentIntent (owner,
    status, currency, amount = lines − discount + shipping) before writing. Stock is decremented
-   and the discount redemption counted in the same transaction; if stock ran out, the payment
-   is refunded.
+   and the reservation turned into a redemption in the same transaction; if stock ran out, the
+   payment is refunded and the reservation released.
 
 **Auth.** Auth.js v5 with JWT sessions carrying a session id and sign-in time, so sessions can
 be revoked server-side (sign-out, password reset). Roles are read from the database on every

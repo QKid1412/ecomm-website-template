@@ -8,6 +8,10 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      # Optional: a development Neon branch (never production) lets CI run the build, which
+      # prerenders the storefront from the database. Without it the build step is skipped.
+      DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -19,3 +23,12 @@ jobs:
       - run: npm run lint
       - run: npm run format:check
       - run: npm test
+      # Placeholders only: nothing is charged, emailed or stored during a build.
+      - name: Build
+        if: ${{ env.DATABASE_URL != '' }}
+        env:
+          AUTH_SECRET: ci-build-placeholder-not-a-real-secret-0123456789
+          NEXT_PUBLIC_APP_URL: http://localhost:3000
+          STRIPE_SECRET_KEY: sk_test_ci_placeholder
+          NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: pk_test_ci_placeholder
+        run: npm run build

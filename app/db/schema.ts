@@ -323,7 +323,8 @@ export const wishlist = pgTable(
 
 /**
  * Discount codes. Checked and applied on the server only: the browser sends a code, never an
- * amount. `redemptions` counts paid orders that used the code.
+ * amount. `redemptions` counts paid orders that used the code (less those cancelled or refunded);
+ * `max_redemptions` limits it together with the checkouts holding the code right now (below).
  */
 export const discounts = pgTable(
   'discounts',
@@ -349,6 +350,40 @@ export const discounts = pgTable(
       'discounts_value_valid',
       sql`${t.value} > 0 and (${t.kind} <> 'percent' or ${t.value} <= 100)`
     ),
+  })
+);
+
+/**
+ * One row per payment that applied a code. `reserved` holds one use of the code while the
+ * customer pays (created with the PaymentIntent, at most one per customer and code); it becomes
+ * `redeemed` with the order, or `released` once its PaymentIntent is cancelled, its order
+ * cancelled or refunded, or the payment could not be recorded. A code's limit counts
+ * `redemptions` plus `reserved` rows, under a lock on the code, so it is never exceeded.
+ */
+export const discountRedemptions = pgTable(
+  'discount_redemptions',
+  {
+    id: id(),
+    discountId: uuid('discount_id')
+      .notNull()
+      .references(() => discounts.id, { onDelete: 'cascade' }),
+    paymentIntentId: text('payment_intent_id')
+      .notNull()
+      .unique('discount_redemptions_payment_intent_id_key'),
+    userId: uuid('user_id').references(() => profiles.id, { onDelete: 'set null' }),
+    status: text('status').notNull().default('reserved'),
+    /** A reservation past this time is released once its PaymentIntent is cancelled. */
+    expiresAt: tz('expires_at').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => ({
+    status: check(
+      'discount_redemptions_status_valid',
+      sql`${t.status} in ('reserved', 'redeemed', 'released')`
+    ),
+    discount: index('idx_discount_redemptions_discount_status').on(t.discountId, t.status),
+    user: index('idx_discount_redemptions_user_id').on(t.userId),
   })
 );
 

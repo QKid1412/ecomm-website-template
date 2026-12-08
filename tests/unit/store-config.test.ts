@@ -318,6 +318,7 @@ describe('discount rules', () => {
     endsAt: null,
     maxRedemptions: null,
     redemptions: 0,
+    reserved: 0,
     isActive: true,
     ...overrides,
   });
@@ -350,9 +351,14 @@ describe('discount rules', () => {
       rule({ endsAt: new Date('2026-05-01') }),
       rule({ endsAt: now }),
       rule({ maxRedemptions: 5, redemptions: 5 }),
+      rule({ maxRedemptions: 5, redemptions: 3, reserved: 2 }),
     ]) {
       assert.deepEqual(discountFor(unusable, 10000, now), { ok: false, error: UNUSABLE });
     }
+  });
+
+  it('counts checkouts holding the code against its limit', () => {
+    assert.ok(discountFor(rule({ maxRedemptions: 5, redemptions: 3, reserved: 1 }), 10000, now).ok);
   });
 
   it('says when the order is below the minimum', () => {

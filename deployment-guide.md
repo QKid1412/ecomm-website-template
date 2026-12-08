@@ -167,6 +167,11 @@ CVC. To go live:
 5. In Cloudflare R2, create a private bucket and an API token with read/write access to it.
 6. Deploy. Add your domain in Vercel → Domains and set `NEXT_PUBLIC_APP_URL` to it.
 
+`npm run env:check -- --production --file <path>` checks a set of variables before you paste
+them in. Hosting somewhere other than Vercel (a Node server behind nginx, say): run
+`npm run build && npm start` behind HTTPS, and set `TRUST_PROXY` to the number of proxies in
+front of the app, so per-IP rate limits see the real client address.
+
 ## Updating, backups and costs
 
 - **Updating:** run `vibe-deploy deploy`. Pushing to `main` also deploys on Vercel, but does not

@@ -27,9 +27,14 @@ recorded on the order without changing its status. The charge is always re-read 
 so a forged or replayed event cannot change an order.
 
 **Discount codes** cannot be probed: every unusable code (unknown, inactive, expired, used up)
-gets the same answer, and checks are rate-limited per account. A code with a usage limit can be
-exceeded by checkouts already in progress when the limit is reached (each was valid when it
-was priced); the redemption count is exact.
+gets the same answer, and checks are rate-limited per account. **Usage limits are strict:**
+starting a payment with a code reserves one use of it, inside a transaction that locks the code,
+so concurrent checkouts cannot both take the last use. A reservation lasts 30 minutes; after
+that it is released only once its PaymentIntent has been cancelled in Stripe, so a released use
+can never be paid for. Each customer holds at most one reservation per code (starting over
+releases the earlier one). Paying turns the reservation into a redemption; a cancelled or
+refunded order, or a payment that could not be recorded, gives the use back. A code switched
+off or ending while a customer is already paying is honoured for that payment.
 
 **Accounts.** Passwords are hashed with scrypt. Sign-in, sign-up, password reset and email
 confirmation are rate-limited per IP and per account; responses do not reveal whether an email
@@ -67,9 +72,18 @@ spreadsheet would run as a formula are prefixed with `'`. Stored images are dele
 media library only when nothing — product, collection, settings or an unsaved preview — uses
 them. HTML emails are made from the plain text with every value escaped.
 
-**Headers.** HSTS, a Content Security Policy, `X-Frame-Options`, `nosniff` and a referrer
-policy that sends only the origin to other sites are set in `middleware.ts`. Links in
-emails use `NEXT_PUBLIC_APP_URL`, never the request's host header.
+**Headers and cross-site requests.** HSTS, a Content Security Policy (no `unsafe-eval` in
+production; `frame-ancestors`, `base-uri` and `object-src` locked down), `X-Frame-Options`,
+`nosniff`, `strict-origin-when-cross-origin` and a Permissions-Policy are set in
+`middleware.ts` on every page, API answer and redirect. API writes (POST, PUT, PATCH, DELETE)
+carrying an `Origin` from another site are refused before they reach a route; the Stripe
+webhook and sign-in provider callbacks are exempt (Auth.js also checks its own CSRF token).
+Session cookies are `SameSite=Lax`.
+Links in emails use `NEXT_PUBLIC_APP_URL`, never the request's host header.
+
+**Client addresses.** Per-IP rate limits use the first `X-Forwarded-For` entry, which Vercel
+sets itself. When self-hosting behind your own proxies, set `TRUST_PROXY` to their number, so
+an address a client writes into the header is ignored.
 
 **Secrets.** No secret is committed: `.env*` files are ignored except `.env.example`, which holds
 names only. vibe-deploy keeps credentials in the OS keychain.
