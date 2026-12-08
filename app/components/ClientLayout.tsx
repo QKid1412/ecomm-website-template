@@ -8,7 +8,10 @@ import { MobileMenu } from './layout/MobileMenu';
 import { SearchOverlay } from './layout/SearchOverlay';
 import { SiteFooter } from './layout/SiteFooter';
 
-/** Focused flows that should not offer a whole footer of exits. */
+/**
+ * Focused flows that bring their own minimal header (wordmark and a way back) and should not offer
+ * the store's navigation or a whole footer of exits.
+ */
 const BARE_ROUTES = ['/checkout', '/payment-success'];
 /** The studio brings its own navigation. */
 const STUDIO_ROUTE = '/admin';
@@ -28,9 +31,9 @@ export default function ClientLayout({ children }: { children: React.ReactNode }
         Skip to content
       </a>
 
-      <Header />
+      {bare ? null : <Header />}
 
-      <main id="main" className="flex-1 pt-[var(--header-h)]">
+      <main id="main" className={bare ? 'flex-1' : 'flex-1 pt-[var(--header-h)]'}>
         {children}
       </main>
 
