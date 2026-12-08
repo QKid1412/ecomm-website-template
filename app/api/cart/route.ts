@@ -9,7 +9,7 @@ import {
 import { purchasableVariants } from '@/app/db/queries/catalogue';
 import { HttpError, readBody, route, unwrap } from '@/app/lib/api';
 import { requireUser } from '@/app/lib/auth/server';
-import { parseCartLines } from '@/app/lib/checkout/payment';
+import { MAX_QUANTITY_PER_LINE, parseCartLines } from '@/app/lib/checkout/payment';
 import { rateLimit } from '@/app/lib/rate-limit';
 import { isUuid } from '@/app/lib/validation';
 
@@ -41,9 +41,21 @@ export const POST = route(async (request: Request) => {
   }
 
   const variantId = body.variant_id;
-  const quantity = Number(body.quantity ?? 1);
+  const quantity = body.quantity ?? 1;
   if (!isUuid(variantId)) throw new HttpError(400, 'variant_id is required');
-  if (!Number.isInteger(quantity)) throw new HttpError(400, 'quantity must be an integer');
+  // "set" may be 0 (removes the line); an addition adds at least one. Lines hold at most 99.
+  const min = body.mode === 'set' ? 0 : 1;
+  if (
+    typeof quantity !== 'number' ||
+    !Number.isInteger(quantity) ||
+    quantity < min ||
+    quantity > MAX_QUANTITY_PER_LINE
+  ) {
+    throw new HttpError(
+      400,
+      `quantity must be a whole number from ${min} to ${MAX_QUANTITY_PER_LINE}`
+    );
+  }
   const variant = (await purchasableVariants([variantId])).get(variantId);
   if (!variant) throw new HttpError(404, 'This product is not available');
 

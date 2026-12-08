@@ -1,10 +1,10 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 
-import { getSettings } from '@/app/db/queries/settings';
+import { getStorefrontSettings } from '@/app/db/queries/settings';
 
 export async function generateMetadata(): Promise<Metadata> {
-  const { about, name } = await getSettings();
+  const { about, name } = await getStorefrontSettings();
   return {
     title: about.title,
     description: about.intro || `About ${name}.`,
@@ -13,7 +13,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function AboutPage() {
-  const { about, story } = await getSettings();
+  const { about, story } = await getStorefrontSettings();
   const paragraphs = about.body
     .split(/\n\s*\n/)
     .map((paragraph) => paragraph.trim())

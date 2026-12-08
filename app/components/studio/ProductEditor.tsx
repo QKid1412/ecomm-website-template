@@ -216,6 +216,16 @@ export function ProductEditor({
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     if (saving) return;
+    const publishing = state.status === 'active' && product?.status !== 'active';
+    if (
+      publishing &&
+      !product?.images.length &&
+      !window.confirm(
+        'This product has no photos yet, so the shop will show a placeholder. Put it on sale anyway?'
+      )
+    ) {
+      return;
+    }
     setSaving(true);
     setErrors({});
     setMessage(null);
@@ -269,7 +279,7 @@ export function ProductEditor({
       {message ? <Notice tone="error">{message}</Notice> : null}
       {errors._ ? <Notice tone="error">{errors._}</Notice> : null}
 
-      <div className="grid gap-5 lg:grid-cols-[2fr_1fr]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <div className="space-y-5">
           <Section title="Basics">
             <Field label="Name" required error={errors.name}>

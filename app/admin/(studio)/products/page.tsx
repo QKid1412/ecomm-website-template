@@ -1,6 +1,8 @@
 import Image from 'next/image';
 import Link from 'next/link';
 
+import { ColumnHeader, Pagination, SortHeader } from '@/app/components/studio/ListControls';
+import { ProductCsv } from '@/app/components/studio/ProductCsv';
 import { ProductStatusBadge, StudioHeader } from '@/app/components/studio/StudioHeader';
 import { Button } from '@/app/components/ui/button';
 import {
@@ -12,39 +14,38 @@ import {
 import { requireAdminPage } from '@/app/lib/auth/server';
 import { PRODUCT_STATUSES } from '@/app/lib/constants';
 import { formatDate, formatPrice, pluralize } from '@/app/lib/format';
+import {
+  directionParam,
+  listHref,
+  pageParam,
+  searchParam,
+  searchText,
+  type Search,
+} from '@/app/lib/studio/list-query';
 import type { ProductStatus } from '@/app/lib/types';
-import { cn } from '@/app/lib/utils';
 import { isUuid } from '@/app/lib/validation';
 
 export const metadata = { title: 'Products' };
 
 const PAGE_SIZE = 25;
-type Search = Record<string, string | string[] | undefined>;
 
 /** Query string → a validated query; anything unexpected falls back to the default. */
 function parseQuery(search: Search): ProductListQuery {
-  const one = (key: string) => (typeof search[key] === 'string' ? (search[key] as string) : '');
-  const sort = one('sort') as ProductListQuery['sort'];
+  const one = (key: string) => searchParam(search, key);
+  const sort = PRODUCT_SORTS.includes(one('sort') as ProductListQuery['sort'])
+    ? (one('sort') as ProductListQuery['sort'])
+    : 'updated';
+  const stock = one('stock');
   return {
-    q: one('q').trim().slice(0, 100) || undefined,
+    q: searchText(search),
     categoryId: isUuid(one('category')) ? one('category') : undefined,
     status: PRODUCT_STATUSES.includes(one('status') as ProductStatus)
       ? (one('status') as ProductStatus)
       : undefined,
-    stock:
-      one('stock') === 'low' || one('stock') === 'out'
-        ? (one('stock') as 'low' | 'out')
-        : undefined,
-    sort: PRODUCT_SORTS.includes(sort) ? sort : 'updated',
-    dir:
-      one('dir') === 'asc'
-        ? 'asc'
-        : one('dir') === 'desc'
-          ? 'desc'
-          : sort === 'name'
-            ? 'asc'
-            : 'desc',
-    page: Math.max(1, Math.min(10_000, Number.parseInt(one('page'), 10) || 1)),
+    stock: stock === 'low' || stock === 'out' ? stock : undefined,
+    sort,
+    dir: directionParam(search, sort === 'name' ? 'asc' : 'desc'),
+    page: pageParam(search),
     pageSize: PAGE_SIZE,
   };
 }
@@ -64,9 +65,8 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   /** This page's URL with some parameters changed. */
-  const href = (changes: Record<string, string | number | undefined>) => {
-    const params = new URLSearchParams();
-    const current = {
+  const href = (changes: Record<string, string | number | undefined>) =>
+    listHref('/admin/products', {
       q: query.q,
       category: query.categoryId,
       status: query.status,
@@ -74,30 +74,17 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
       sort: query.sort,
       dir: query.dir,
       page: query.page,
-    };
-    for (const [key, value] of Object.entries({ ...current, ...changes })) {
-      if (value !== undefined && value !== '' && !(key === 'page' && value === 1)) {
-        params.set(key, String(value));
-      }
-    }
-    return `/admin/products${params.size ? `?${params}` : ''}`;
-  };
-  const sortLink = (sort: ProductListQuery['sort'], label: string, align = 'text-left') => {
-    const active = query.sort === sort;
-    const dir = active && query.dir === 'asc' ? 'desc' : 'asc';
-    return (
-      <th
-        scope="col"
-        aria-sort={active ? (query.dir === 'asc' ? 'ascending' : 'descending') : undefined}
-        className={cn('px-3 py-2.5 text-caption font-medium text-muted-foreground', align)}
-      >
-        <Link href={href({ sort, dir, page: 1 })} className="hover:text-foreground">
-          {label}
-          {active ? (query.dir === 'asc' ? ' ↑' : ' ↓') : ''}
-        </Link>
-      </th>
-    );
-  };
+      ...changes,
+    });
+  const sortLink = (sort: ProductListQuery['sort'], label: string, align?: string) => (
+    <SortHeader
+      label={label}
+      align={align}
+      active={query.sort === sort}
+      dir={query.dir}
+      href={(dir) => href({ sort, dir, page: 1 })}
+    />
+  );
 
   return (
     <>
@@ -106,9 +93,12 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
         description={pluralize(total, 'product')}
         breadcrumbs={[{ label: 'Studio', href: '/admin' }, { label: 'Products' }]}
         actions={
-          <Button asChild>
-            <Link href="/admin/products/new">New product</Link>
-          </Button>
+          <>
+            <ProductCsv />
+            <Button asChild>
+              <Link href="/admin/products/new">New product</Link>
+            </Button>
+          </>
         }
       />
 
@@ -202,20 +192,10 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
                   <span className="sr-only">Image</span>
                 </th>
                 {sortLink('name', 'Product')}
-                <th
-                  scope="col"
-                  className="px-3 py-2.5 text-left text-caption font-medium text-muted-foreground"
-                >
-                  Collection
-                </th>
+                <ColumnHeader>Collection</ColumnHeader>
                 {sortLink('price', 'Price', 'text-right')}
                 {sortLink('stock', 'Stock', 'text-right')}
-                <th
-                  scope="col"
-                  className="px-3 py-2.5 text-left text-caption font-medium text-muted-foreground"
-                >
-                  Status
-                </th>
+                <ColumnHeader>Status</ColumnHeader>
                 {sortLink('updated', 'Updated', 'text-right')}
               </tr>
             </thead>
@@ -256,6 +236,9 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
                   </td>
                   <td className="px-3 py-2">
                     <ProductStatusBadge status={item.status} />
+                    {item.hasImage ? null : (
+                      <span className="block text-caption text-gold">No photo</span>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-right text-caption text-muted-foreground">
                     {formatDate(item.updatedAt)}
@@ -267,31 +250,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
         </div>
       )}
 
-      {pages > 1 ? (
-        <nav aria-label="Pages" className="mt-4 flex items-center justify-between text-body-sm">
-          <span className="text-muted-foreground">
-            Page {query.page} of {pages}
-          </span>
-          <div className="flex gap-2">
-            {query.page > 1 ? (
-              <Link
-                className="border border-border bg-background px-3 py-1.5"
-                href={href({ page: query.page - 1 })}
-              >
-                Previous
-              </Link>
-            ) : null}
-            {query.page < pages ? (
-              <Link
-                className="border border-border bg-background px-3 py-1.5"
-                href={href({ page: query.page + 1 })}
-              >
-                Next
-              </Link>
-            ) : null}
-          </div>
-        </nav>
-      ) : null}
+      <Pagination page={query.page} pages={pages} href={(page) => href({ page })} />
     </>
   );
 }

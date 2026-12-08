@@ -14,8 +14,7 @@ import { QuantityStepper } from '@/app/components/ui/quantity-stepper';
 import { StockAlertButton } from '@/app/components/product/StockAlertButton';
 import { WishlistButton } from '@/app/components/product/WishlistButton';
 import { Button } from '@/app/components/ui/button';
-
-import { LOW_STOCK_THRESHOLD } from '@/app/lib/stock';
+import { useSettings } from '@/app/components/SettingsProvider';
 
 /** The distinct values of option `index` across the active variants, in variant order. */
 const optionValues = (product: Product, index: number) => [
@@ -27,10 +26,26 @@ const optionValues = (product: Product, index: number) => [
   ),
 ];
 
+const optionOf = (variant: Product['variants'][number], index: number) =>
+  index === 0 ? variant.option1 : variant.option2;
+
+/**
+ * Whether choosing `value` for option `index` leads to anything in stock: with the other choice
+ * kept where that combination exists, otherwise with any.
+ */
+function valueInStock(product: Product, chosen: (string | null)[], index: number, value: string) {
+  const withValue = product.variants.filter((variant) => optionOf(variant, index) === value);
+  const other = 1 - index;
+  const matching = withValue.filter(
+    (variant) => chosen[other] === null || optionOf(variant, other) === chosen[other]
+  );
+  return (matching.length > 0 ? matching : withValue).some((variant) => variant.stock > 0);
+}
+
 export function ProductPurchase({ product }: { product: Product }) {
   const addToCart = useStore((state) => state.addToCart);
-  const updateQuantity = useStore((state) => state.updateQuantity);
   const openCart = useUIStore((state) => state.openCart);
+  const lowStockThreshold = useSettings().inventory.lowStockThreshold;
 
   const [quantity, setQuantity] = useState(1);
   // Starts on the first variant (in stock first), so the panel always shows a real price.
@@ -63,7 +78,7 @@ export function ProductPurchase({ product }: { product: Product }) {
     setChosen(next);
     setQuantity(1);
   };
-  const lowStock = !soldOut && stock <= LOW_STOCK_THRESHOLD;
+  const lowStock = !soldOut && stock <= lowStockThreshold;
 
   // The mobile bar only appears once the real button has scrolled away.
   useEffect(() => {
@@ -81,22 +96,16 @@ export function ProductPurchase({ product }: { product: Product }) {
   const handleAdd = async () => {
     if (soldOut || !variant) return;
 
-    // addToCart always adds a single unit; settle the final quantity in one
-    // absolute update so the server copy cannot drift from the local one.
-    await Promise.resolve(addToCart(product, variant));
-
-    if (quantity > 1) {
-      const current =
-        useStore.getState().cart.find((item) => item.variant.id === variant.id)?.quantity ?? 1;
-      await Promise.resolve(
-        updateQuantity(variant.id, Math.min(current + quantity - 1, Math.max(stock, 1)))
-      );
+    // Never beyond stock, counting what is already in the bag.
+    const added = addToCart(product, variant, quantity);
+    if (added === 0) {
+      toast.error(`Your bag already holds all ${stock} available`);
+      return;
     }
-
     toast.success(
-      quantity === 1
+      added === 1
         ? `${product.name} added to your bag`
-        : `${quantity} × ${product.name} added to your bag`
+        : `${added} × ${product.name} added to your bag`
     );
     openCart();
   };
@@ -134,22 +143,28 @@ export function ProductPurchase({ product }: { product: Product }) {
               ) : null}
             </legend>
             <div className="mt-3 flex flex-wrap gap-2">
-              {optionValues(product, index).map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={chosen[index] === value}
-                  onClick={() => choose(index, value)}
-                  className={cn(
-                    'min-w-[3rem] border px-4 py-2 text-body-sm transition-colors duration-base',
-                    chosen[index] === value
-                      ? 'border-foreground bg-foreground text-background'
-                      : 'border-border hover:border-foreground'
-                  )}
-                >
-                  {value}
-                </button>
-              ))}
+              {optionValues(product, index).map((value) => {
+                const available = valueInStock(product, chosen, index, value);
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={chosen[index] === value}
+                    aria-label={available ? undefined : `${value}, sold out`}
+                    onClick={() => choose(index, value)}
+                    className={cn(
+                      'min-h-11 min-w-[3rem] rounded-md border px-4 py-2 text-body-sm transition-colors duration-base',
+                      chosen[index] === value
+                        ? 'border-foreground bg-foreground text-background'
+                        : 'border-border hover:border-foreground',
+                      available ? null : 'line-through decoration-1',
+                      !available && chosen[index] !== value ? 'text-muted-foreground' : null
+                    )}
+                  >
+                    {value}
+                  </button>
+                );
+              })}
             </div>
           </fieldset>
         ))}

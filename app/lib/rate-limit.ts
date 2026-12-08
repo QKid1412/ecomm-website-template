@@ -23,6 +23,8 @@ const RATE_LIMITS = {
   discountCheck: { limit: 15, windowSeconds: 10 * 60 },
   orderCreate: { limit: 10, windowSeconds: 10 * 60 },
   adminWrite: { limit: 60, windowSeconds: 60 },
+  ownerSetup: { limit: 5, windowSeconds: 60 * 60 },
+  ownerSetupIp: { limit: 10, windowSeconds: 60 * 60 },
   accountWrite: { limit: 120, windowSeconds: 60 },
 } as const;
 
@@ -81,11 +83,4 @@ export async function rateLimit(name: RateLimitName, subject: string) {
   }
 }
 
-/** On Vercel the platform sets `x-forwarded-for`, overwriting any client value. */
-export function clientIp(headers: Headers): string {
-  return (
-    headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-    headers.get('x-real-ip')?.trim() ||
-    'unknown'
-  );
-}
+export { clientIp } from './client-ip';

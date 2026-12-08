@@ -17,6 +17,8 @@ export interface DiscountRule {
   endsAt: Date | null;
   maxRedemptions: number | null;
   redemptions: number;
+  /** Checkouts holding a use right now (see discount-reservations). */
+  reserved: number;
   isActive: boolean;
 }
 
@@ -42,7 +44,7 @@ export function discountFor(
     rule.isActive &&
     (!rule.startsAt || rule.startsAt <= now) &&
     (!rule.endsAt || rule.endsAt > now) &&
-    (rule.maxRedemptions === null || rule.redemptions < rule.maxRedemptions);
+    (rule.maxRedemptions === null || rule.redemptions + rule.reserved < rule.maxRedemptions);
   if (!usable) return { ok: false, error: UNUSABLE };
   if (subtotalCents < rule.minSubtotalCents) {
     return {

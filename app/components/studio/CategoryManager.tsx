@@ -28,7 +28,15 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-/** Name, URL and description; used for new and existing collections. */
+interface CategoryValues {
+  name: string;
+  slug: string;
+  description: string;
+  seoTitle: string;
+  seoDescription: string;
+}
+
+/** Name, URL, description and search-engine text; used for new and existing collections. */
 function CategoryForm({
   initial,
   slugLocked,
@@ -36,9 +44,9 @@ function CategoryForm({
   onCancel,
   submitLabel,
 }: {
-  initial: { name: string; slug: string; description: string };
+  initial: CategoryValues;
   slugLocked?: boolean;
-  onSubmit: (values: { name: string; slug: string; description: string }) => Promise<void>;
+  onSubmit: (values: CategoryValues) => Promise<void>;
   onCancel?: () => void;
   submitLabel: string;
 }) {
@@ -101,6 +109,40 @@ function CategoryForm({
         />
         <span className="text-caption text-destructive">{errors.description ?? errors._}</span>
       </label>
+      <details
+        className="text-body-sm sm:order-last sm:col-span-4"
+        open={Boolean(errors.seoTitle || errors.seoDescription) || undefined}
+      >
+        <summary className="cursor-pointer text-caption text-muted-foreground">
+          Search engines (optional)
+        </summary>
+        <div className="mt-2 grid gap-3 sm:grid-cols-[1fr_2fr]">
+          <label>
+            <span className="font-medium">Title</span>
+            <input
+              className={inputClass}
+              value={values.seoTitle}
+              maxLength={70}
+              placeholder={values.name || 'The collection name'}
+              aria-invalid={errors.seoTitle ? true : undefined}
+              onChange={(event) => setValues({ ...values, seoTitle: event.target.value })}
+            />
+            <span className="text-caption text-destructive">{errors.seoTitle}</span>
+          </label>
+          <label>
+            <span className="font-medium">Description</span>
+            <input
+              className={inputClass}
+              value={values.seoDescription}
+              maxLength={160}
+              placeholder="The collection description"
+              aria-invalid={errors.seoDescription ? true : undefined}
+              onChange={(event) => setValues({ ...values, seoDescription: event.target.value })}
+            />
+            <span className="text-caption text-destructive">{errors.seoDescription}</span>
+          </label>
+        </div>
+      </details>
       <div className="flex gap-2 sm:mt-6">
         <Button type="submit" disabled={busy}>
           {submitLabel}
@@ -118,6 +160,9 @@ function CategoryForm({
 export function CategoryManager({ categories }: { categories: StudioCategory[] }) {
   const router = useRouter();
   const [editing, setEditing] = useState<string | null>(null);
+  /** The collection being deleted while its products need somewhere to go. */
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [moveTo, setMoveTo] = useState('');
   const [busy, setBusy] = useState(false);
 
   const run = async (action: () => Promise<unknown>, done: string) => {
@@ -140,30 +185,26 @@ export function CategoryManager({ categories }: { categories: StudioCategory[] }
     run(() => call('/api/admin/categories', json('PUT', { order })), 'Order saved');
   };
 
+  /** An empty collection is deleted after a confirmation; one with products asks where they go. */
   const remove = (category: StudioCategory) => {
-    const others = categories.filter((other) => other.id !== category.id);
-    let query = '';
     if (category.products > 0) {
-      const names = others.map((other, i) => `${i + 1}. ${other.name}`).join('\n');
-      const pick = window.prompt(
-        `${category.products} products are in “${category.name}”. Move them to which collection?\n${names}\nEnter its number:`
-      );
-      const target = others[Number(pick) - 1];
-      if (!target) return;
-      query = `?move_to=${target.id}`;
-      if (
-        !window.confirm(
-          `Move ${category.products} products to “${target.name}” and delete “${category.name}”?`
-        )
-      )
-        return;
-    } else if (!window.confirm(`Delete “${category.name}”?`)) {
+      setMoveTo('');
+      setDeleting(category.id);
       return;
     }
+    if (!window.confirm(`Delete “${category.name}”?`)) return;
     run(
-      () => call(`/api/admin/categories/${category.id}${query}`, { method: 'DELETE' }),
+      () => call(`/api/admin/categories/${category.id}`, { method: 'DELETE' }),
       'Collection deleted'
     );
+  };
+
+  const moveAndDelete = (category: StudioCategory) => {
+    if (!moveTo) return;
+    run(async () => {
+      await call(`/api/admin/categories/${category.id}?move_to=${moveTo}`, { method: 'DELETE' });
+      setDeleting(null);
+    }, 'Products moved and collection deleted');
   };
 
   const setImage = (category: StudioCategory, file: File) => {
@@ -181,7 +222,7 @@ export function CategoryManager({ categories }: { categories: StudioCategory[] }
         <h2 className="eyebrow mb-3">New collection</h2>
         <CategoryForm
           key={categories.length}
-          initial={{ name: '', slug: '', description: '' }}
+          initial={{ name: '', slug: '', description: '', seoTitle: '', seoDescription: '' }}
           submitLabel="Create"
           onSubmit={async (values) => {
             await call('/api/admin/categories', json('POST', values));
@@ -202,6 +243,8 @@ export function CategoryManager({ categories }: { categories: StudioCategory[] }
                     name: category.name,
                     slug: category.slug,
                     description: category.description,
+                    seoTitle: category.seoTitle,
+                    seoDescription: category.seoDescription,
                   }}
                   slugLocked={category.active > 0}
                   submitLabel="Save"
@@ -247,7 +290,17 @@ export function CategoryManager({ categories }: { categories: StudioCategory[] }
                     ) : null}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p className="font-medium">{category.name}</p>
+                    <p className="font-medium">
+                      {category.name}
+                      {category.active === 0 ? (
+                        <span
+                          className="ml-2 rounded-sm bg-muted px-1.5 py-0.5 text-caption font-normal text-muted-foreground"
+                          title="Collections with nothing on sale are not listed in the shop"
+                        >
+                          Nothing on sale
+                        </span>
+                      ) : null}
+                    </p>
                     <p className="text-caption text-muted-foreground">
                       /collections/{category.slug} ·{' '}
                       <Link
@@ -305,11 +358,67 @@ export function CategoryManager({ categories }: { categories: StudioCategory[] }
                       type="button"
                       disabled={busy}
                       onClick={() => remove(category)}
+                      aria-expanded={category.products > 0 ? deleting === category.id : undefined}
                       className="link-underline text-destructive"
                     >
                       Delete
                     </button>
                   </div>
+                  {deleting === category.id ? (
+                    <form
+                      className="basis-full border border-destructive/40 bg-surface-muted/40 p-3"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        moveAndDelete(category);
+                      }}
+                    >
+                      <p className="text-body-sm">
+                        {category.products === 1
+                          ? `1 product is in “${category.name}”.`
+                          : `${category.products} products are in “${category.name}”.`}{' '}
+                        Choose where they go, then the collection is deleted.
+                      </p>
+                      {categories.length > 1 ? (
+                        <div className="mt-3 flex flex-wrap items-end gap-3">
+                          <label className="text-caption">
+                            Move them to
+                            <select
+                              required
+                              autoFocus
+                              value={moveTo}
+                              onChange={(event) => setMoveTo(event.target.value)}
+                              className={`${inputClass} min-w-48`}
+                            >
+                              <option value="">Choose a collection</option>
+                              {categories
+                                .filter((other) => other.id !== category.id)
+                                .map((other) => (
+                                  <option key={other.id} value={other.id}>
+                                    {other.name}
+                                  </option>
+                                ))}
+                            </select>
+                          </label>
+                          <Button type="submit" variant="destructive" disabled={busy || !moveTo}>
+                            Move and delete
+                          </Button>
+                          <Button type="button" variant="outline" onClick={() => setDeleting(null)}>
+                            Cancel
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="mt-3 flex flex-wrap items-center gap-3">
+                          <p className="text-caption text-muted-foreground">
+                            Create another collection first, or move the products in the product
+                            editor.
+                          </p>
+                          <Button type="button" variant="outline" onClick={() => setDeleting(null)}>
+                            Close
+                          </Button>
+                        </div>
+                      )}
+                    </form>
+                  ) : null}
                 </div>
               )}
             </li>

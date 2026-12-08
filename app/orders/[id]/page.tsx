@@ -11,6 +11,7 @@ import { PageHeader } from '@/app/components/layout/PageHeader';
 import { EmptyState, Skeleton } from '@/app/components/ui/states';
 import { useAuth } from '@/app/context/AuthContext';
 import { formatDate, formatPrice } from '@/app/lib/format';
+import { trackingUrl, type Tracking } from '@/app/lib/tracking';
 
 interface OrderDetails {
   id: string;
@@ -19,6 +20,7 @@ interface OrderDetails {
   total: number;
   shipping: number;
   discount: { code: string; amount: number } | null;
+  tracking: Tracking | null;
   shipping_address: Record<string, string> | null;
   payment_info: { method?: string; last4?: string; cardName?: string } | null;
   /** As recorded at purchase; `slug` is null once the product no longer has a page. */
@@ -122,22 +124,47 @@ export default function OrderDetailsPage() {
 
   const shipping = addressLines(order.shipping_address);
   const subtotal = order.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const trackingLink = order.tracking ? trackingUrl(order.tracking) : null;
+  const ref = order.id.slice(0, 8).toUpperCase();
 
   return (
     <>
       <PageHeader
-        eyebrow={`Order ${order.id.slice(0, 8)}`}
+        eyebrow={`Order ${ref}`}
         title="Order details"
         description={`Placed ${formatDate(order.created_at)}`}
         breadcrumbs={[
           { label: 'Home', href: '/' },
           { label: 'Orders', href: '/orders' },
-          { label: order.id.slice(0, 8) },
+          { label: ref },
         ]}
       />
 
       <div className="container-editorial section">
         <OrderStatus status={order.status} />
+
+        {order.tracking ? (
+          <section className="mt-8 border border-border p-5" aria-labelledby="tracking-heading">
+            <h2 id="tracking-heading" className="eyebrow text-foreground">
+              Tracking
+            </h2>
+            <p className="mt-3 text-body">
+              {order.tracking.carrier ? `${order.tracking.carrier} · ` : ''}
+              <span className="tabular-nums">{order.tracking.number}</span>
+            </p>
+            {trackingLink ? (
+              <a
+                href={trackingLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="link-underline mt-3 inline-block text-nav font-medium uppercase"
+              >
+                Track this parcel
+                <span className="sr-only"> (opens the carrier&rsquo;s site in a new tab)</span>
+              </a>
+            ) : null}
+          </section>
+        ) : null}
 
         <div className="mt-10 grid gap-12 lg:grid-cols-12 lg:gap-16">
           <div className="lg:col-span-7 xl:col-span-8">

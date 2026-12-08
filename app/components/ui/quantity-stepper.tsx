@@ -66,7 +66,7 @@ export function QuantityStepper({
         }}
         className={cn(
           size === 'sm' ? 'w-10 text-body-sm' : 'w-12 text-body',
-          'border-0 bg-transparent p-0 text-center font-sans tabular-nums text-foreground focus:outline-none focus:ring-0'
+          'border-0 bg-transparent p-0 text-center font-sans tabular-nums text-foreground'
         )}
       />
 

@@ -60,6 +60,9 @@ async function main() {
     for (const index of config.indexes) {
       check(`index ${index.config.name}`, indexes.has(index.config.name!));
     }
+    for (const constraint of config.checks) {
+      check(`check ${constraint.name}`, constraints.has(constraint.name));
+    }
   }
 
   const productIds = await names(

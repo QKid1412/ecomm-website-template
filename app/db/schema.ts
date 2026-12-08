@@ -107,6 +107,9 @@ export const categories = pgTable('categories', {
   slug: text('slug').notNull().unique(),
   description: text('description'),
   image: text('image'),
+  /** Search-engine title and description; empty uses the name and description. */
+  seoTitle: text('seo_title'),
+  seoDescription: text('seo_description'),
   /** Storefront order: ascending, then name. */
   sortOrder: integer('sort_order').notNull().default(0),
   createdAt: createdAt(),
@@ -192,6 +195,8 @@ export const productImages = pgTable(
     id: id(),
     productId: productId(),
     imageUrl: text('image_url').notNull(),
+    /** Describes the picture for screen readers; the product name is used when empty. */
+    altText: text('alt_text'),
     isPrimary: boolean('is_primary').default(false),
     displayOrder: integer('display_order').notNull(),
   },
@@ -226,7 +231,7 @@ export const orders = pgTable(
     userId: uuid('user_id').references(() => profiles.id, { onDelete: 'set null' }),
     customerEmail: text('customer_email').notNull(),
     customerName: text('customer_name').notNull().default(''),
-    status: text('status').notNull().default('pending'),
+    status: text('status').notNull().default('processing'),
     total: money('total'), // what was charged: subtotal - discount + shipping
     shippingTotal: numeric('shipping_total', { precision: 10, scale: 2 }).notNull().default('0'),
     /** The discount code as entered and the amount it took off, frozen at purchase. */
@@ -238,10 +243,24 @@ export const orders = pgTable(
     stripePaymentIntentId: text('stripe_payment_intent_id').unique(
       'orders_stripe_payment_intent_id_key'
     ),
+    /** Shipment, as the studio recorded it; corrected tracking replaces it. */
+    carrier: text('carrier'),
+    trackingNumber: text('tracking_number'),
+    shippedAt: tz('shipped_at'),
+    deliveredAt: tz('delivered_at'),
+    /** Refunded so far, from Stripe (full or partial); 0 when nothing was refunded. */
+    refundedCents: integer('refunded_cents').notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => ({ user: index('idx_orders_user_id').on(t.userId) })
+  (t) => ({
+    user: index('idx_orders_user_id').on(t.userId),
+    status: check(
+      'orders_status_valid',
+      sql`${t.status} in ('processing', 'shipped', 'delivered', 'cancelled', 'refunded')`
+    ),
+    refunded: check('orders_refunded_cents_non_negative', sql`${t.refundedCents} >= 0`),
+  })
 );
 
 export const orderItems = pgTable(
@@ -282,7 +301,11 @@ export const cartItems = pgTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => ({ userVariant: unique('cart_items_user_id_variant_id_key').on(t.userId, t.variantId) })
+  (t) => ({
+    userVariant: unique('cart_items_user_id_variant_id_key').on(t.userId, t.variantId),
+    // The same bounds as a checkout line (MAX_QUANTITY_PER_LINE).
+    quantity: check('cart_items_quantity_valid', sql`${t.quantity} between 1 and 99`),
+  })
 );
 
 export const wishlist = pgTable(
@@ -300,7 +323,8 @@ export const wishlist = pgTable(
 
 /**
  * Discount codes. Checked and applied on the server only: the browser sends a code, never an
- * amount. `redemptions` counts paid orders that used the code.
+ * amount. `redemptions` counts paid orders that used the code (less those cancelled or refunded);
+ * `max_redemptions` limits it together with the checkouts holding the code right now (below).
  */
 export const discounts = pgTable(
   'discounts',
@@ -329,6 +353,40 @@ export const discounts = pgTable(
   })
 );
 
+/**
+ * One row per payment that applied a code. `reserved` holds one use of the code while the
+ * customer pays (created with the PaymentIntent, at most one per customer and code); it becomes
+ * `redeemed` with the order, or `released` once its PaymentIntent is cancelled, its order
+ * cancelled or refunded, or the payment could not be recorded. A code's limit counts
+ * `redemptions` plus `reserved` rows, under a lock on the code, so it is never exceeded.
+ */
+export const discountRedemptions = pgTable(
+  'discount_redemptions',
+  {
+    id: id(),
+    discountId: uuid('discount_id')
+      .notNull()
+      .references(() => discounts.id, { onDelete: 'cascade' }),
+    paymentIntentId: text('payment_intent_id')
+      .notNull()
+      .unique('discount_redemptions_payment_intent_id_key'),
+    userId: uuid('user_id').references(() => profiles.id, { onDelete: 'set null' }),
+    status: text('status').notNull().default('reserved'),
+    /** A reservation past this time is released once its PaymentIntent is cancelled. */
+    expiresAt: tz('expires_at').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => ({
+    status: check(
+      'discount_redemptions_status_valid',
+      sql`${t.status} in ('reserved', 'redeemed', 'released')`
+    ),
+    discount: index('idx_discount_redemptions_discount_status').on(t.discountId, t.status),
+    user: index('idx_discount_redemptions_user_id').on(t.userId),
+  })
+);
+
 /* Store --------------------------------------------------------------------- */
 
 /**
@@ -340,6 +398,8 @@ export const storeSettings = pgTable(
   {
     id: integer('id').primaryKey().default(1),
     settings: jsonb('settings').$type<Record<string, unknown>>().notNull(),
+    /** Unsaved changes being previewed in the studio; only an administrator's preview reads it. */
+    draft: jsonb('draft').$type<Record<string, unknown>>(),
     updatedAt: updatedAt(),
   },
   (t) => ({ single: check('store_settings_single_row', sql`${t.id} = 1`) })
@@ -376,15 +436,23 @@ export const stockAlerts = pgTable(
   (t) => ({ pk: primaryKey({ columns: [t.userId, t.variantId] }) })
 );
 
-export const contactMessages = pgTable('contact_messages', {
-  id: id(),
-  userId: uuid('user_id').references(() => profiles.id, { onDelete: 'set null' }),
-  name: text('name').notNull(),
-  email: text('email').notNull(),
-  message: text('message').notNull(),
-  createdAt: createdAt(),
-  updatedAt: updatedAt(),
-});
+export const contactMessages = pgTable(
+  'contact_messages',
+  {
+    id: id(),
+    userId: uuid('user_id').references(() => profiles.id, { onDelete: 'set null' }),
+    /** contact: the contact form · newsletter: a newsletter sign-up. */
+    kind: text('kind').notNull().default('contact'),
+    name: text('name').notNull(),
+    email: text('email').notNull(),
+    message: text('message').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => ({
+    kind: check('contact_messages_kind_valid', sql`${t.kind} in ('contact', 'newsletter')`),
+  })
+);
 
 /* Security ------------------------------------------------------------------ */
 

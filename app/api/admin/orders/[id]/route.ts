@@ -1,21 +1,24 @@
-import { HttpError, readBody, route } from '@/app/lib/api';
-import { requireAdmin } from '@/app/lib/auth/server';
+import { HttpError, readBody, route, valid } from '@/app/lib/api';
+import { requireAdminWrite } from '@/app/lib/auth/server';
 import { changeOrderStatus } from '@/app/lib/checkout/status';
-import { isOrderStatus } from '@/app/lib/order-status';
-import { rateLimit } from '@/app/lib/rate-limit';
+import { parseOrderUpdate } from '@/app/lib/studio/order-input';
+import { refreshShop } from '@/app/lib/studio/refresh';
 import { isUuid } from '@/app/lib/validation';
 
-/** `{ status }`: shipped, delivered, or cancelled (refund in full and restock). */
+/**
+ * `{ status, carrier?, tracking_number?, notify?, reason? }`: shipped (with optional tracking,
+ * emailed to the customer unless `notify` is false), delivered, or cancelled (refund in full and
+ * restock). Each move is recorded with the administrator in the same statement.
+ */
 export const PATCH = route(
   async (request: Request, { params }: { params: Promise<{ id: string }> }) => {
-    const admin = await requireAdmin();
-    await rateLimit('adminWrite', admin.id);
+    const admin = await requireAdminWrite();
     const { id } = await params;
-    const { status } = await readBody(request);
     if (!isUuid(id)) throw new HttpError(404, 'Order not found');
-    if (!isOrderStatus(status)) throw new HttpError(400, 'Unknown status');
 
-    await changeOrderStatus(id, status);
+    const update = valid(parseOrderUpdate(await readBody(request)));
+    const { restocked } = await changeOrderStatus(admin, id, update);
+    if (restocked) refreshShop();
     return Response.json({ ok: true });
   }
 );

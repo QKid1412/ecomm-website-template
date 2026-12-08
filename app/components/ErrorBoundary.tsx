@@ -31,7 +31,7 @@ export class ErrorBoundary extends Component<Props, State> {
         <div className="flex min-h-screen items-center justify-center bg-background px-gutter">
           <div className="mx-auto max-w-prose text-center">
             <p className="eyebrow mb-5 text-destructive">Something went wrong</p>
-            <h1 className="text-h2">We have dropped a stitch</h1>
+            <h1 className="text-h2">This page could not be shown</h1>
             <p className="mt-4 text-body-lg text-muted-foreground">
               An unexpected error stopped this page from rendering. Reloading usually puts it right.
             </p>

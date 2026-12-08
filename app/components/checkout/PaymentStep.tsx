@@ -65,7 +65,12 @@ export function PaymentStep({
 
       {clientSecret ? (
         <Elements stripe={stripePromise} options={{ clientSecret, appearance: APPEARANCE }}>
-          <PaymentForm amount={amount} onSuccess={onSuccess} onCancel={onEdit} />
+          <PaymentForm
+            amount={amount}
+            onSuccess={onSuccess}
+            onCancel={onEdit}
+            billing={{ country: address.country, postalCode: address.zipCode }}
+          />
         </Elements>
       ) : (
         <div className="flex justify-center py-12">

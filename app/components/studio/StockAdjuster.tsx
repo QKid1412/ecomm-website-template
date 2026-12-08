@@ -4,8 +4,8 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 
+import { useSettings } from '@/app/components/SettingsProvider';
 import { cn } from '@/app/lib/utils';
-import { LOW_STOCK_THRESHOLD } from '@/app/lib/stock';
 
 /**
  * A variant's stock, with Add / Remove. Each change needs a reason and is logged with the admin;
@@ -21,6 +21,7 @@ export function StockAdjuster({
   label: string;
 }) {
   const router = useRouter();
+  const lowStock = useSettings().inventory.lowStockThreshold;
   const [open, setOpen] = useState(false);
   const [operation, setOperation] = useState<'add' | 'remove'>('add');
   const [quantity, setQuantity] = useState('1');
@@ -62,7 +63,7 @@ export function StockAdjuster({
       <p
         className={cn(
           'mt-2 tabular-nums',
-          stock === 0 ? 'text-destructive' : stock <= LOW_STOCK_THRESHOLD ? 'text-gold' : ''
+          stock === 0 ? 'text-destructive' : stock <= lowStock ? 'text-gold' : ''
         )}
       >
         {stock}

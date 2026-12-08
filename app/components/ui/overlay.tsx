@@ -31,8 +31,8 @@ function useBodyScrollLock(active: boolean) {
 interface OverlayProps {
   open: boolean;
   onClose: () => void;
-  /** Where the panel comes from. */
-  side?: 'right' | 'left' | 'top' | 'bottom';
+  /** Where the panel comes from; `full` covers the screen and fades in. */
+  side?: 'right' | 'left' | 'top' | 'bottom' | 'full';
   /** Accessible name for the dialog. */
   label: string;
   className?: string;
@@ -113,6 +113,7 @@ export function Overlay({
     left: { x: '-100%' },
     top: { y: '-100%' },
     bottom: { y: '100%' },
+    full: { opacity: 0 },
   }[side];
 
   const positions = {
@@ -120,6 +121,7 @@ export function Overlay({
     left: 'inset-y-0 left-0 h-full w-full max-w-[22rem]',
     top: 'inset-x-0 top-0 max-h-[85vh] w-full',
     bottom: 'inset-x-0 bottom-0 max-h-[85vh] w-full',
+    full: 'inset-0 h-full w-full',
   };
 
   return (
@@ -142,7 +144,7 @@ export function Overlay({
             aria-label={label}
             tabIndex={-1}
             initial={reduceMotion ? { opacity: 0 } : offscreen}
-            animate={reduceMotion ? { opacity: 1 } : { x: 0, y: 0 }}
+            animate={reduceMotion ? { opacity: 1 } : { x: 0, y: 0, opacity: 1 }}
             exit={reduceMotion ? { opacity: 0 } : offscreen}
             transition={{ duration: reduceMotion ? 0 : 0.42, ease: [0.16, 1, 0.3, 1] }}
             className={cn(
@@ -182,7 +184,7 @@ export function OverlayHeader({
         type="button"
         onClick={onClose}
         aria-label={closeLabel}
-        className="-mr-2 inline-flex h-9 w-9 items-center justify-center text-foreground transition-opacity duration-fast hover:opacity-60"
+        className="-mr-2 inline-flex h-11 w-11 items-center justify-center text-foreground transition-opacity duration-fast hover:opacity-60"
       >
         <X aria-hidden="true" className="h-4 w-4" />
       </button>

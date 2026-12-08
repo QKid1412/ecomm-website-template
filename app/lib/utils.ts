@@ -1,7 +1,37 @@
 import { clsx, type ClassValue } from 'clsx';
-import { twMerge } from 'tailwind-merge';
+import { extendTailwindMerge } from 'tailwind-merge';
 
 import type { Product } from './types';
+
+/**
+ * tailwind-merge with the theme's own type scale (tailwind.config.js → fontSize). Without it,
+ * `text-caption` and `text-muted-foreground` look like two text colours and the size is dropped.
+ */
+const twMerge = extendTailwindMerge({
+  extend: {
+    classGroups: {
+      'font-size': [
+        {
+          text: [
+            'display',
+            'h1',
+            'h2',
+            'h3',
+            'h4',
+            'body-lg',
+            'body',
+            'body-sm',
+            'caption',
+            'label',
+            'nav',
+            'price',
+            'price-lg',
+          ],
+        },
+      ],
+    },
+  },
+});
 
 export const cn = (...inputs: ClassValue[]) => twMerge(clsx(inputs));
 

@@ -3,10 +3,10 @@ import { Mail } from 'lucide-react';
 
 import { ContactForm } from '@/app/components/ContactForm';
 import { PageHeader } from '@/app/components/layout/PageHeader';
-import { getSettings } from '@/app/db/queries/settings';
+import { getStorefrontSettings } from '@/app/db/queries/settings';
 
 export async function generateMetadata(): Promise<Metadata> {
-  const { name } = await getSettings();
+  const { name } = await getStorefrontSettings();
   return {
     title: 'Contact',
     description: `Questions about a product or an order? Write to ${name} and we will reply within two working days.`,
@@ -15,7 +15,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function ContactPage() {
-  const { contactEmail, policies } = await getSettings();
+  const { contactEmail, policies } = await getStorefrontSettings();
 
   return (
     <>

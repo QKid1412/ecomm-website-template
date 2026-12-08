@@ -102,6 +102,8 @@
   html {
     -webkit-text-size-adjust: 100%;
     scroll-behavior: smooth;
+    /* Native checkboxes, radios and range inputs follow the theme instead of the browser blue. */
+    accent-color: hsl(var(--primary));
   }
 
   body {

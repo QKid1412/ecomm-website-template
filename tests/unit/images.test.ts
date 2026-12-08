@@ -101,8 +101,23 @@ describe('collection input', () => {
   it('accepts a name with optional slug and description', () => {
     assert.deepEqual(parseCategoryInput({ name: ' Rings ', description: '' }), {
       ok: true,
-      value: { name: 'Rings', description: '' },
+      value: { name: 'Rings', description: '', seoTitle: '', seoDescription: '' },
     });
+  });
+
+  it('takes optional search-engine fields within their lengths', () => {
+    const ok = parseCategoryInput({
+      name: 'Rings',
+      seoTitle: ' Silver rings ',
+      seoDescription: '',
+    });
+    assert.ok(ok.ok && ok.value.seoTitle === 'Silver rings');
+    const long = parseCategoryInput({ name: 'Rings', seoTitle: 'x'.repeat(71), seoDescription: 5 });
+    assert.equal(long.ok, false);
+    if (!long.ok) {
+      assert.ok(long.errors.seoTitle);
+      assert.ok(long.errors.seoDescription);
+    }
   });
 
   it('rejects unknown fields, bad slugs and missing names', () => {

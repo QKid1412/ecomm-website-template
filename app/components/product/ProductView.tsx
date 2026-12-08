@@ -3,10 +3,11 @@ import { ProductGrid } from '@/app/components/product/ProductGrid';
 import { ProductPurchase } from '@/app/components/product/ProductPurchase';
 import { ProductReviews } from '@/app/components/product/ProductReviews';
 import { Accordion, AccordionItem } from '@/app/components/ui/accordion';
+import { absoluteUrl, BreadcrumbJsonLd } from '@/app/components/seo/JsonLd';
 import { Breadcrumb } from '@/app/components/ui/breadcrumb';
 import { SectionHeading } from '@/app/components/ui/section-heading';
 import { Notice } from '@/app/components/ui/states';
-import { getSettings } from '@/app/db/queries/settings';
+import { getStorefrontSettings } from '@/app/db/queries/settings';
 import { formatPrice, STORE_CURRENCY } from '@/app/lib/format';
 import { siteUrl } from '@/app/lib/site';
 import type { Product, ProductImage } from '@/app/lib/types';
@@ -28,27 +29,36 @@ export async function ProductView({
   rating: { average: number | null; count: number };
   preview?: boolean;
 }) {
-  const settings = await getSettings();
+  const settings = await getStorefrontSettings();
   const archived = product.status === 'archived';
   const prices = product.variants.map((variant) => variant.price);
   const priceVaries = new Set(prices).size > 1;
 
   const images = [...(product.product_images ?? [])]
     .sort((a: ProductImage, b: ProductImage) => a.display_order - b.display_order)
-    .map((image: ProductImage) => ({ id: image.id, url: image.image_url }));
+    .map((image: ProductImage) => ({ id: image.id, url: image.image_url, alt: image.alt_text }));
 
   if (images.length === 0) {
-    images.push({ id: 'primary', url: getProductImage(product) });
+    images.push({ id: 'primary', url: getProductImage(product), alt: null });
   }
 
   const tags = (product.product_tags ?? []).map((productTag) => productTag.tags).filter(Boolean);
+
+  const crumbs = [
+    { label: 'Home', href: '/' },
+    { label: 'Shop', href: '/shop' },
+    ...(product.categories
+      ? [{ label: product.categories.name, href: `/collections/${product.categories.slug}` }]
+      : []),
+    { label: product.name },
+  ];
 
   const jsonLd = {
     '@context': 'https://schema.org',
     '@type': 'Product',
     name: product.name,
     description: product.description,
-    image: images.map((image) => image.url),
+    image: images.map((image) => absoluteUrl(image.url)),
     brand: { '@type': 'Brand', name: settings.name },
     category: product.categories?.name,
     url: `${siteUrl()}/products/${product.slug}`,
@@ -82,22 +92,9 @@ export async function ProductView({
         />
       )}
 
+      <BreadcrumbJsonLd items={crumbs} path={`/products/${product.slug}`} />
       <div className="container-editorial pt-8">
-        <Breadcrumb
-          items={[
-            { label: 'Home', href: '/' },
-            { label: 'Shop', href: '/shop' },
-            ...(product.categories
-              ? [
-                  {
-                    label: product.categories.name,
-                    href: `/collections/${product.categories.slug}`,
-                  },
-                ]
-              : []),
-            { label: product.name },
-          ]}
-        />
+        <Breadcrumb items={crumbs} />
       </div>
 
       <div className="container-editorial pb-section pt-8 sm:pt-10">
@@ -176,7 +173,7 @@ export async function ProductView({
         <section className="border-t border-border">
           <div className="container-editorial section">
             <SectionHeading
-              eyebrow="Wears well with"
+              eyebrow="You may also like"
               title={`More from ${product.categories?.name ?? 'the shop'}`}
               action={
                 product.categories

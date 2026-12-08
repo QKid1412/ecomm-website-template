@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 
 import { db } from '@/app/db';
 import { products, productVariants } from '@/app/db/schema';
@@ -18,17 +18,14 @@ export async function priceCartLines(lines: CartLine[]) {
       name: products.name,
       price: productVariants.price,
       stock: productVariants.stock,
+      onSale: sql<boolean>`${productVariants.isActive} and ${products.status} = 'active'`,
     })
     .from(productVariants)
     .innerJoin(products, eq(products.id, productVariants.productId))
     .where(
-      and(
-        inArray(
-          productVariants.id,
-          lines.map((line) => line.variantId)
-        ),
-        eq(productVariants.isActive, true),
-        eq(products.status, 'active')
+      inArray(
+        productVariants.id,
+        lines.map((line) => line.variantId)
       )
     );
   const byId = new Map(rows.map((row) => [row.id, row]));
@@ -36,6 +33,8 @@ export async function priceCartLines(lines: CartLine[]) {
   const priced: PricedLine[] = lines.map((line) => {
     const variant = byId.get(line.variantId);
     if (!variant) throw new HttpError(400, 'A product in your bag is no longer available');
+    // Named, so the shopper knows which line to remove.
+    if (!variant.onSale) throw new HttpError(400, `${variant.name} is no longer available`);
     if (variant.stock <= 0) throw new HttpError(409, `${variant.name} is sold out`);
     if (line.quantity > variant.stock)
       throw new HttpError(409, `Only ${variant.stock} of ${variant.name} available`);

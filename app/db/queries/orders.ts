@@ -1,7 +1,15 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 
 import { db } from '@/app/db';
-import { orderItems, orders, products, productVariants } from '@/app/db/schema';
+import {
+  adminEvents,
+  discountRedemptions,
+  discounts,
+  orderItems,
+  orders,
+  products,
+  productVariants,
+} from '@/app/db/schema';
 import { centsToDecimal } from '@/app/lib/checkout/money';
 import type { AppliedDiscount, EncodedLine } from '@/app/lib/checkout/payment';
 import type { OrderStatus } from '@/app/lib/order-status';
@@ -9,7 +17,7 @@ import { getProductImage, PLACEHOLDER_IMAGE } from '@/app/lib/utils';
 import { variantLabel, variantOptions, type VariantOption } from '@/app/lib/variants';
 
 import { getProductsByIds } from './catalogue';
-import { redeemDiscount } from './discounts';
+import { redeemStatements, releaseReservation } from './discount-reservations';
 
 export class DuplicatePaymentError extends Error {
   constructor() {
@@ -129,6 +137,8 @@ export async function createOrder(input: {
         shippingAddress: input.shippingAddress,
         paymentInfo: input.paymentInfo,
         stripePaymentIntentId: input.stripePaymentIntentId,
+        // Recorded already refunded (sold out at payment): the whole charge went back.
+        refundedCents: input.status === 'refunded' ? input.totalCents : 0,
       }),
       db.insert(orderItems).values(
         input.items.map((item) => ({
@@ -143,9 +153,12 @@ export async function createOrder(input: {
         }))
       ),
       ...decrements,
-      // Counted with the order it paid for; a refunded order is recorded without stock or use.
-      ...(input.discount && (input.decrementStock ?? true)
-        ? [redeemDiscount(input.discount.id)]
+      // Counted with the order it paid for; a refunded order is recorded without stock or use,
+      // and gives its reservation back.
+      ...(input.discount
+        ? (input.decrementStock ?? true)
+          ? redeemStatements(input.discount.id, input.stripePaymentIntentId, input.userId)
+          : [releaseReservation(input.stripePaymentIntentId)]
         : []),
     ]);
   } catch (error) {
@@ -203,6 +216,12 @@ async function summarize(rows: (typeof orders.$inferSelect)[]) {
       : null,
     shipping_address: order.shippingAddress,
     payment_info: order.paymentInfo,
+    tracking: order.trackingNumber
+      ? { carrier: order.carrier, number: order.trackingNumber }
+      : null,
+    shipped_at: order.shippedAt?.toISOString() ?? null,
+    delivered_at: order.deliveredAt?.toISOString() ?? null,
+    refunded: order.refundedCents / 100,
     items: items
       .filter((item) => item.orderId === order.id)
       .map((item) => {
@@ -257,24 +276,113 @@ export async function listOrders(status?: OrderStatus, limit = 200) {
 
 export async function getOrderState(orderId: string) {
   const [row] = await db
-    .select({ status: orders.status, paymentIntentId: orders.stripePaymentIntentId })
+    .select({
+      status: orders.status,
+      paymentIntentId: orders.stripePaymentIntentId,
+      refundId: sql<string | null>`${orders.paymentInfo}->>'refund_id'`,
+      refundedCents: orders.refundedCents,
+    })
     .from(orders)
     .where(eq(orders.id, orderId));
   return row ? { ...row, status: row.status as OrderStatus } : null;
 }
 
+/** The order paid by a PaymentIntent, with what reconciling a refund needs; null if none. */
+export async function getOrderStateByPaymentIntent(paymentIntentId: string) {
+  const [row] = await db
+    .select({ id: orders.id })
+    .from(orders)
+    .where(eq(orders.stripePaymentIntentId, paymentIntentId));
+  if (!row) return null;
+  const state = await getOrderState(row.id);
+  return state ? { id: row.id, ...state } : null;
+}
+
+/**
+ * New or corrected tracking for a shipped or delivered order: the order's tracking columns and
+ * an activity record, in one statement. False if the order is not shipped or delivered.
+ */
+export async function recordTracking(
+  actor: OrderActor,
+  orderId: string,
+  tracking: { carrier: string | null; number: string; notified: boolean }
+) {
+  const { rows } = await db.execute(sql`
+    with before as (
+      select id, carrier, tracking_number from ${orders}
+      where id = ${orderId} and status in ('shipped', 'delivered')
+    ),
+    updated as (
+      update ${orders} o
+      set carrier = ${tracking.carrier}, tracking_number = ${tracking.number}, updated_at = now()
+      from before where o.id = before.id
+      returning o.id
+    ),
+    logged as (
+      insert into ${adminEvents} (actor_id, actor_email, action, entity_type, entity_id, changes)
+      select ${actor.id}, ${actor.email ?? ''}, 'order.tracking', 'order', before.id,
+        jsonb_build_object(
+          'carrier', ${tracking.carrier}::text,
+          'tracking_number', ${tracking.number}::text,
+          'previous', nullif(concat_ws(' ', before.carrier, before.tracking_number), ''),
+          'notified', ${tracking.notified}::boolean
+        )
+      from before
+      returning id
+    )
+    select id from updated`);
+  return rows.length === 1;
+}
+
+/** Who changed an order: an administrator, or Stripe itself (a refund made in its dashboard). */
+export interface OrderActor {
+  id: string | null;
+  email: string | null;
+}
+
+export const STRIPE_ACTOR: OrderActor = { id: null, email: 'stripe' };
+
+const MOVE_ACTIONS: Record<OrderStatus, string> = {
+  processing: 'order.reopen',
+  shipped: 'order.ship',
+  delivered: 'order.deliver',
+  cancelled: 'order.cancel',
+  refunded: 'order.return',
+};
+
 /**
  * Moves an order from `from` to `to`; false if it is no longer `from` (a concurrent change).
- * Cancelling puts its products back in stock in the same statement.
+ * The same statement stamps the shipment, writes the activity record and, when cancelling, puts
+ * the products back in stock: there is never a move without its record or a cancellation without
+ * its restock.
  */
-export async function moveOrder(orderId: string, from: OrderStatus, to: OrderStatus) {
-  const move = sql`
-    update ${orders} set status = ${to}, updated_at = now()
-    where id = ${orderId} and status = ${from} returning id`;
-  const { rows } = await db.execute(
+export async function moveOrder(
+  actor: OrderActor,
+  orderId: string,
+  from: OrderStatus,
+  to: OrderStatus,
+  details: {
+    tracking?: { carrier: string | null; number: string } | null;
+    changes?: Record<string, unknown>;
+    reason?: string | null;
+  } = {}
+) {
+  const tracking = details.tracking ?? null;
+  const changes = JSON.stringify({
+    status: [from, to],
+    ...(tracking ? { carrier: tracking.carrier, tracking_number: tracking.number } : {}),
+    ...details.changes,
+  });
+  const stamps =
+    to === 'shipped'
+      ? sql`, shipped_at = now(), carrier = ${tracking?.carrier ?? null},
+          tracking_number = ${tracking?.number ?? null}`
+      : to === 'delivered'
+        ? sql`, delivered_at = now()`
+        : sql``;
+  const restock =
     to === 'cancelled'
-      ? sql`
-        with moved as (${move}),
+      ? sql`,
         restocked as (
           update ${productVariants} v set stock = v.stock + i.quantity, updated_at = now()
           from (
@@ -284,10 +392,39 @@ export async function moveOrder(orderId: string, from: OrderStatus, to: OrderSta
           ) i
           where v.id = i.variant_id
           returning v.id
-        )
-        select id from moved`
-      : move
-  );
+        )`
+      : sql``;
+  // A cancelled or refunded order gives its use of a discount code back.
+  const release =
+    to === 'cancelled' || to === 'refunded'
+      ? sql`,
+        released as (
+          update ${discountRedemptions} r set status = 'released', updated_at = now()
+          from ${orders} o
+          where o.id in (select id from moved)
+            and r.payment_intent_id = o.stripe_payment_intent_id
+            and r.status = 'redeemed'
+          returning r.discount_id
+        ),
+        uncounted as (
+          update ${discounts} d set redemptions = greatest(d.redemptions - 1, 0), updated_at = now()
+          from released where d.id = released.discount_id
+          returning d.id
+        )`
+      : sql``;
+  const { rows } = await db.execute(sql`
+    with moved as (
+      update ${orders} set status = ${to}, updated_at = now()${stamps}
+      where id = ${orderId} and status = ${from} returning id
+    ),
+    logged as (
+      insert into ${adminEvents} (actor_id, actor_email, action, entity_type, entity_id, changes, reason)
+      select ${actor.id}, ${actor.email ?? ''}, ${MOVE_ACTIONS[to]}, 'order', moved.id,
+        ${changes}::jsonb, ${details.reason ?? null}
+      from moved
+      returning id
+    )${restock}${release}
+    select id from moved`);
   return rows.length === 1;
 }
 
@@ -297,13 +434,49 @@ export async function getOrder(orderId: string) {
   return order ?? null;
 }
 
-/** Records a cancellation's refund on the order, once; false if one was already recorded. */
-export async function recordRefund(orderId: string, refundId: string) {
+/**
+ * Records an order's full refund (a cancellation's, or one made in Stripe) on the order, once,
+ * with its activity record in the same statement; false if one was already recorded.
+ */
+export async function recordRefund(actor: OrderActor, orderId: string, refundId: string) {
   const { rows } = await db.execute(sql`
-    update ${orders}
-    set payment_info = payment_info || ${JSON.stringify({ refund_id: refundId })}::jsonb,
-        updated_at = now()
-    where id = ${orderId} and payment_info->>'refund_id' is null
-    returning id`);
+    with refunded as (
+      update ${orders}
+      set payment_info = payment_info || ${JSON.stringify({ refund_id: refundId })}::jsonb,
+          refunded_cents = round(total * 100)::int,
+          updated_at = now()
+      where id = ${orderId} and payment_info->>'refund_id' is null
+      returning id, total
+    ),
+    logged as (
+      insert into ${adminEvents} (actor_id, actor_email, action, entity_type, entity_id, changes)
+      select ${actor.id}, ${actor.email ?? ''}, 'order.refund', 'order', refunded.id,
+        jsonb_build_object('refund_id', ${refundId}::text, 'amount', refunded.total)
+      from refunded
+      returning id
+    )
+    select id from refunded`);
+  return rows.length === 1;
+}
+
+/**
+ * A partial refund made in Stripe: the order's refunded amount rises to what Stripe reports, noted
+ * once per new amount. The status stays: only a full refund changes it. False if already noted.
+ */
+export async function recordPartialRefund(orderId: string, refundedCents: number) {
+  const { rows } = await db.execute(sql`
+    with noted as (
+      update ${orders} set refunded_cents = ${refundedCents}, updated_at = now()
+      where id = ${orderId} and refunded_cents < ${refundedCents}
+      returning id
+    ),
+    logged as (
+      insert into ${adminEvents} (actor_id, actor_email, action, entity_type, entity_id, changes)
+      select null, 'stripe', 'order.partial_refund', 'order', noted.id,
+        jsonb_build_object('amount', ${refundedCents / 100}::numeric, 'partial', true)
+      from noted
+      returning id
+    )
+    select id from noted`);
   return rows.length === 1;
 }

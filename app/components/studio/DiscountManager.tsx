@@ -238,7 +238,10 @@ function status(discount: StudioDiscount, now: number) {
   if (!discount.isActive) return 'Off';
   if (discount.startsAt && new Date(discount.startsAt).getTime() > now) return 'Scheduled';
   if (discount.endsAt && new Date(discount.endsAt).getTime() <= now) return 'Ended';
-  if (discount.maxRedemptions !== null && discount.redemptions >= discount.maxRedemptions) {
+  if (
+    discount.maxRedemptions !== null &&
+    discount.redemptions + discount.reserved >= discount.maxRedemptions
+  ) {
     return 'Used up';
   }
   return 'Live';
@@ -295,6 +298,7 @@ export function DiscountManager({ discounts }: { discounts: StudioDiscount[] }) 
                       <p className="text-body-sm text-muted-foreground">
                         {describe(discount)} · used {discount.redemptions}
                         {discount.maxRedemptions !== null ? ` of ${discount.maxRedemptions}` : ''}
+                        {discount.reserved > 0 ? ` · ${discount.reserved} in checkout` : ''}
                         {discount.endsAt ? ` · ends ${formatDateTime(discount.endsAt)}` : ''}
                       </p>
                     </div>

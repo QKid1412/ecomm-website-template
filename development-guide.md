@@ -25,6 +25,7 @@ In `.env.local` set at least:
 Then:
 
 ```bash
+npm run env:check      # names anything missing or malformed (never prints values)
 npm run db:migrate     # create the tables
 npm run db:seed        # sample collections and products (optional, idempotent)
 npm run dev            # http://localhost:3000
@@ -32,7 +33,10 @@ npm run dev            # http://localhost:3000
 
 Without `RESEND_API_KEY`, emails (confirmation links, password resets, receipts) are printed in
 the terminal, or appended to `EMAIL_OUTBOX_FILE` if set. Sign up with `OWNER_EMAIL`, open the
-confirmation link from the terminal, and `/admin` opens.
+confirmation link from the terminal, and `/admin` opens. The same check runs when the server
+starts (`instrumentation.ts`) and lists problems in the terminal. `npm run db:seed` refuses a
+database listed in `PRODUCTION_DB_ENDPOINTS` or a Vercel production build; a live store loads
+the sample catalogue from the studio overview instead.
 
 ## Architecture
 
@@ -40,7 +44,9 @@ confirmation link from the terminal, and `/admin` opens.
 app/
   (pages)            Storefront routes: /, /shop, /collections, /products/[slug], /cart,
                      /checkout, /account, /orders, /wishlist, /about, /contact, /auth
-  admin/             The studio: overview, products, collections, orders, discounts, settings
+  admin/(studio)/    The studio: overview, products, inventory, collections, orders, customers,
+                     discounts, messages, media, settings (one layout and admin gate)
+  admin/setup        First-admin setup with OWNER_SETUP_TOKEN (outside the studio gate)
   api/               Route handlers (JSON). /api/admin/* for the studio
   media/[...key]     Serves uploaded images from R2 (or LOCAL_MEDIA_DIR)
   components/        UI; components/studio for the admin, components/ui for primitives
@@ -52,7 +58,9 @@ app/
     auth/            Auth.js config, password accounts, recovery, owner bootstrap
     images/          Upload validation (sharp) and storage (R2 / local)
     studio/          Studio input parsers (pure) and cache refresh
-middleware.ts        Security headers; redirects signed-out visitors from private pages
+middleware.ts        Security headers on every response, refuses cross-site API writes, redirects
+                     signed-out visitors from private pages
+instrumentation.ts   Logs the environment check when the server starts
 ```
 
 **Data.** Neon over HTTP (`@neondatabase/serverless` + Drizzle). `db.batch([...])` runs as one
@@ -71,12 +79,14 @@ and catalogue tags and revalidates every page.
 2. `quoteOrder` prices the lines from the database, applies the discount rule, and charges
    shipping (from Settings) on the discounted subtotal.
 3. `/api/create-payment-intent` creates the Stripe PaymentIntent for exactly that amount and
-   stores the lines, discount and shipping in its metadata.
+   stores the lines, discount and shipping in its metadata. A discount code is reserved for that
+   PaymentIntent (`discount_redemptions`, see `app/db/queries/discount-reservations.ts`); if
+   the code's last use went to another checkout, the PaymentIntent is cancelled unstarted.
 4. After payment, the order is recorded twice-safely: by the checkout page (`POST /api/orders`)
    and by the Stripe webhook, whichever comes first. Both verify the PaymentIntent (owner,
    status, currency, amount = lines − discount + shipping) before writing. Stock is decremented
-   and the discount redemption counted in the same transaction; if stock ran out, the payment
-   is refunded.
+   and the reservation turned into a redemption in the same transaction; if stock ran out, the
+   payment is refunded and the reservation released.
 
 **Auth.** Auth.js v5 with JWT sessions carrying a session id and sign-in time, so sessions can
 be revoked server-side (sign-out, password reset). Roles are read from the database on every

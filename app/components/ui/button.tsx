@@ -9,12 +9,12 @@ import { cn } from '@/app/lib/utils';
  * and colour from the theme tokens rather than gradients or shadows.
  */
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md border font-sans text-nav font-medium uppercase transition-[background-color,color,border-color,opacity] duration-base ease-soft focus-visible:outline-none focus-visible:ring-0 disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md border font-sans text-nav font-medium uppercase transition-[background-color,color,border-color,opacity] duration-base ease-soft disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
         default:
-          'border-foreground bg-foreground text-background hover:border-foreground/85 hover:bg-foreground/85',
+          'border-primary bg-primary text-primary-foreground hover:border-primary/85 hover:bg-primary/85',
         outline:
           'border-foreground bg-transparent text-foreground hover:bg-foreground hover:text-background',
         subtle:

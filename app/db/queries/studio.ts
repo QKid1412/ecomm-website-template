@@ -1,9 +1,10 @@
-import { and, asc, desc, eq, like, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, like, ne, or, sql, type SQL } from 'drizzle-orm';
 
 import { db } from '@/app/db';
 import {
   adminEvents,
   categories,
+  discounts,
   orderItems,
   orders,
   productImages,
@@ -12,12 +13,14 @@ import {
 } from '@/app/db/schema';
 import { HttpError } from '@/app/lib/api';
 import { centsToDecimal, toCents } from '@/app/lib/checkout/money';
-import { LOW_STOCK_THRESHOLD } from '@/app/lib/stock';
 import type { CategoryInput } from '@/app/lib/studio/category-input';
 import { STATUS_MOVES, type ProductInput } from '@/app/lib/studio/product-input';
 import type { ProductStatus } from '@/app/lib/types';
 import { PLACEHOLDER_IMAGE } from '@/app/lib/utils';
 import { slugify } from '@/app/lib/variants';
+
+import { getSettings, settingsMediaUrls } from './settings';
+import { messageCounts } from './studio-messages';
 
 /**
  * Studio reads and writes. Callers must have checked requireAdmin()/requireAdminPage().
@@ -133,6 +136,7 @@ export interface ProductListQuery {
 
 /** One page of the catalogue, filtered and sorted in the database. */
 export async function listStudioProducts(query: ProductListQuery) {
+  const lowStock = await lowStockThreshold();
   const variantTotals = sql`(
     select product_id,
       min(price) filter (where is_active) as min_price,
@@ -140,7 +144,7 @@ export async function listStudioProducts(query: ProductListQuery) {
       coalesce(sum(stock) filter (where is_active), 0)::int as stock,
       count(*)::int as variant_count,
       count(*) filter (where is_active and stock = 0)::int as out_count,
-      count(*) filter (where is_active and stock between 1 and ${LOW_STOCK_THRESHOLD})::int as low_count,
+      count(*) filter (where is_active and stock between 1 and ${lowStock})::int as low_count,
       string_agg(sku, ' ') as skus
     from ${productVariants} group by product_id
   ) v`;
@@ -211,6 +215,7 @@ export async function listStudioProducts(query: ProductListQuery) {
       outCount: row.out_count ?? 0,
       lowCount: row.low_count ?? 0,
       skus: row.skus,
+      hasImage: Boolean(row.imageurl),
       updatedAt: new Date(row.updated_at).toISOString(),
     })),
   };
@@ -223,6 +228,15 @@ export async function getStudioCategories() {
     .select({ id: categories.id, name: categories.name })
     .from(categories)
     .orderBy(asc(categories.sortOrder), asc(categories.name));
+}
+
+/** Products that can be chosen for the home page (not archived), by name. */
+export async function listProductChoices() {
+  return db
+    .select({ id: products.id, name: products.name, status: products.status })
+    .from(products)
+    .where(ne(products.status, 'archived'))
+    .orderBy(asc(products.name));
 }
 
 /** Everything the editor needs, including inactive variants; null if there is no such product. */
@@ -258,6 +272,7 @@ export async function getStudioProduct(id: string) {
       id: image.id,
       url: image.imageUrl,
       isPrimary: !!image.isPrimary,
+      alt: image.altText ?? '',
     })),
     variants: variants.map((variant) => ({
       id: variant.id,
@@ -275,55 +290,101 @@ export async function getStudioProduct(id: string) {
 
 export type StudioProduct = NonNullable<Awaited<ReturnType<typeof getStudioProduct>>>;
 
-/** The overview's figures. Definitions are spelled out on the page that shows them. */
+/** The store's low-stock level (Settings → Inventory). */
+export const lowStockThreshold = async () => (await getSettings()).inventory.lowStockThreshold;
+
+/** Days covered by the overview's recent figures and best sellers. */
+export const OVERVIEW_WINDOW_DAYS = 30;
+
+/**
+ * The overview's figures. Definitions are spelled out on the page that shows them: revenue is what
+ * customers paid (shipping included, after discounts) on orders that were not cancelled or
+ * refunded, less any partial refunds made in Stripe.
+ */
 export async function getStudioOverview() {
-  const [[orderCounts], [catalogue], recentOrders, recentEvents] = await Promise.all([
-    db
-      .select({
-        awaiting: sql<number>`count(*) filter (where ${orders.status} = 'processing')::int`,
-        shipped: sql<number>`count(*) filter (where ${orders.status} = 'shipped')::int`,
-        delivered: sql<number>`count(*) filter (where ${orders.status} = 'delivered')::int`,
-        kept: sql<number>`count(*) filter (where ${orders.status} in ('processing', 'shipped', 'delivered'))::int`,
-        revenue: sql<string>`coalesce(sum(${orders.total}) filter (where ${orders.status} in ('processing', 'shipped', 'delivered')), 0)`,
-      })
-      .from(orders),
-    db
-      .execute<{
-        active: number;
-        draft: number;
-        archived: number;
-        low: number;
-        out: number;
-      }>(
-        sql`
+  const lowStock = await lowStockThreshold();
+  const kept = sql`${orders.status} in ('processing', 'shipped', 'delivered')`;
+  const recent = sql`${orders.createdAt} > now() - make_interval(days => ${OVERVIEW_WINDOW_DAYS})`;
+  const net = sql`${orders.total} - ${orders.refundedCents} / 100.0`;
+  const [[orderCounts], [catalogue], recentOrders, bestSellers, recentEvents, messages] =
+    await Promise.all([
+      db
+        .select({
+          awaiting: sql<number>`count(*) filter (where ${orders.status} = 'processing')::int`,
+          shipped: sql<number>`count(*) filter (where ${orders.status} = 'shipped')::int`,
+          delivered: sql<number>`count(*) filter (where ${orders.status} = 'delivered')::int`,
+          kept: sql<number>`count(*) filter (where ${kept})::int`,
+          revenue: sql<string>`coalesce(sum(${net}) filter (where ${kept}), 0)`,
+          partialRefunds: sql<string>`coalesce(sum(${orders.refundedCents} / 100.0) filter (where ${kept}), 0)`,
+          recentKept: sql<number>`count(*) filter (where ${kept} and ${recent})::int`,
+          recentRevenue: sql<string>`coalesce(sum(${net}) filter (where ${kept} and ${recent}), 0)`,
+        })
+        .from(orders),
+      db
+        .execute<{
+          active: number;
+          draft: number;
+          archived: number;
+          low: number;
+          out: number;
+        }>(
+          sql`
       select
         (select count(*) from ${products} where status = 'active')::int as active,
         (select count(*) from ${products} where status = 'draft')::int as draft,
         (select count(*) from ${products} where status = 'archived')::int as archived,
         (select count(*) from ${productVariants} v join ${products} p on p.id = v.product_id
-          where p.status = 'active' and v.is_active and v.stock between 1 and ${LOW_STOCK_THRESHOLD})::int as low,
+          where p.status = 'active' and v.is_active and v.stock between 1 and ${lowStock})::int as low,
         (select count(*) from ${productVariants} v join ${products} p on p.id = v.product_id
           where p.status = 'active' and v.is_active and v.stock = 0)::int as out`
-      )
-      .then((result) => result.rows),
-    db
-      .select({
-        id: orders.id,
-        createdAt: orders.createdAt,
-        customer: orders.customerName,
-        total: orders.total,
-        status: orders.status,
-      })
-      .from(orders)
-      .orderBy(desc(orders.createdAt))
-      .limit(6),
-    getRecentEvents(8),
-  ]);
+        )
+        .then((result) => result.rows),
+      db
+        .select({
+          id: orders.id,
+          createdAt: orders.createdAt,
+          customer: orders.customerName,
+          total: orders.total,
+          status: orders.status,
+        })
+        .from(orders)
+        .orderBy(desc(orders.createdAt))
+        .limit(6),
+      // Units sold per product in the window, from orders that were not cancelled or refunded.
+      db
+        .execute<{ product_id: string | null; name: string; units: number; sales: string }>(
+          sql`
+      select oi.product_id, oi.product_name as name, sum(oi.quantity)::int as units,
+        sum(oi.quantity * oi.price_at_time) as sales
+      from ${orderItems} oi join ${orders} o on o.id = oi.order_id
+      where o.status in ('processing', 'shipped', 'delivered')
+        and o.created_at > now() - make_interval(days => ${OVERVIEW_WINDOW_DAYS})
+      group by oi.product_id, oi.product_name
+      order by units desc, sales desc, name
+      limit 5`
+        )
+        .then((result) => result.rows),
+      getRecentEvents(8).then(withSubjects),
+      messageCounts(),
+    ]);
   return {
-    orders: { ...orderCounts, revenue: Number(orderCounts.revenue) },
+    orders: {
+      ...orderCounts,
+      revenue: Number(orderCounts.revenue),
+      partialRefunds: Number(orderCounts.partialRefunds),
+      recentRevenue: Number(orderCounts.recentRevenue),
+    },
     catalogue,
+    lowStock,
     recentOrders: recentOrders.map((order) => ({ ...order, total: Number(order.total) })),
+    bestSellers: bestSellers.map((row) => ({
+      productId: row.product_id,
+      name: row.name,
+      units: Number(row.units),
+      sales: Number(row.sales),
+    })),
     recentEvents,
+    openMessages: messages.open,
   };
 }
 
@@ -351,6 +412,95 @@ export async function getRecentEvents(limit: number, entity?: { type: string; id
     reason: row.reason,
     createdAt: row.createdAt.toISOString(),
   }));
+}
+
+/** What an activity entry is about, for a feed that mixes everything: a name and a link. */
+export interface EventSubject {
+  label: string;
+  href: string | null;
+}
+
+/**
+ * Names the product, collection, discount, order or message each event is about, in a few
+ * queries, so a mixed feed reads "edited a product · Linen Shirt" rather than an id. Deleted
+ * things keep the name the event recorded, without a link.
+ */
+export async function withSubjects<
+  T extends { entityType: string; entityId: string; changes: Record<string, unknown> },
+>(events: T[]): Promise<(T & { subject: EventSubject | null })[]> {
+  const productIds = new Set<string>();
+  const categoryIds = new Set<string>();
+  const discountIds = new Set<string>();
+  for (const event of events) {
+    if (event.entityType === 'product') productIds.add(event.entityId);
+    if (typeof event.changes.product_id === 'string') productIds.add(event.changes.product_id);
+    if (event.entityType === 'category') categoryIds.add(event.entityId);
+    if (event.entityType === 'discount') discountIds.add(event.entityId);
+  }
+  const [productRows, categoryRows, discountRows] = await Promise.all([
+    productIds.size
+      ? db
+          .select({ id: products.id, name: products.name })
+          .from(products)
+          .where(inArray(products.id, [...productIds]))
+      : [],
+    categoryIds.size
+      ? db
+          .select({ id: categories.id, name: categories.name })
+          .from(categories)
+          .where(inArray(categories.id, [...categoryIds]))
+      : [],
+    discountIds.size
+      ? db
+          .select({ id: discounts.id, name: discounts.code })
+          .from(discounts)
+          .where(inArray(discounts.id, [...discountIds]))
+      : [],
+  ]);
+  const productNames = new Map(productRows.map((row) => [row.id, row.name]));
+  const categoryNames = new Map(categoryRows.map((row) => [row.id, row.name]));
+  const discountCodes = new Map(discountRows.map((row) => [row.id, row.name]));
+  const recorded = (changes: Record<string, unknown>) => {
+    const name = changes.name;
+    return typeof name === 'string' ? name : Array.isArray(name) ? String(name[1]) : null;
+  };
+
+  return events.map((event) => {
+    let subject: EventSubject | null = null;
+    const productId =
+      event.entityType === 'product'
+        ? event.entityId
+        : typeof event.changes.product_id === 'string'
+          ? event.changes.product_id
+          : null;
+    if (productId) {
+      const name = productNames.get(productId);
+      subject = name
+        ? { label: name, href: `/admin/products/${productId}` }
+        : { label: recorded(event.changes) ?? 'a deleted product', href: null };
+    } else if (event.entityType === 'category') {
+      const name = categoryNames.get(event.entityId);
+      subject = {
+        label: name ?? recorded(event.changes) ?? 'a deleted collection',
+        href: name ? '/admin/categories' : null,
+      };
+    } else if (event.entityType === 'discount') {
+      const code = discountCodes.get(event.entityId);
+      subject = { label: code ?? 'a discount', href: code ? '/admin/discounts' : null };
+    } else if (event.entityType === 'order') {
+      subject = {
+        label: `order ${event.entityId.slice(0, 8).toUpperCase()}`,
+        href: `/admin/orders/${event.entityId}`,
+      };
+    } else if (event.entityType === 'contact') {
+      subject = { label: 'a message', href: '/admin/messages' };
+    } else if (event.entityType === 'settings') {
+      subject = { label: 'store settings', href: '/admin/settings' };
+    } else if (event.entityType === 'media') {
+      subject = { label: 'the media library', href: '/admin/media' };
+    }
+    return { ...event, subject };
+  });
 }
 
 /* Writes ------------------------------------------------------------------------------------ */
@@ -777,6 +927,24 @@ export async function arrangeProductImages(
   ]);
 }
 
+/** Sets an image's description for screen readers and search engines ('' clears it). */
+export async function setProductImageAlt(
+  actor: Actor,
+  productId: string,
+  imageId: string,
+  alt: string
+) {
+  const image = (await productImageRows(productId)).find((row) => row.id === imageId);
+  if (!image) throw new HttpError(404, 'Image not found');
+  await db.batch([
+    db
+      .update(productImages)
+      .set({ altText: alt || null })
+      .where(and(eq(productImages.id, imageId), eq(productImages.productId, productId))),
+    recordEvent(actor, 'image.describe', { type: 'product', id: productId }, { image_id: imageId }),
+  ]);
+}
+
 /** Removes an image (the next becomes primary if needed). Returns the removed file's URL. */
 export async function removeProductImage(actor: Actor, productId: string, imageId: string) {
   const image = (await productImageRows(productId)).find((row) => row.id === imageId);
@@ -802,11 +970,14 @@ export async function removeProductImage(actor: Actor, productId: string, imageI
 /** Of `urls`, those still referenced by any product image, product or collection. */
 export async function referencedImageUrls(urls: string[]) {
   if (urls.length === 0) return new Set<string>();
-  const { rows } = await db.execute<{ url: string }>(sql`
-    select image_url as url from ${productImages} where image_url in ${urls}
-    union select imageurl from ${products} where imageurl in ${urls}
-    union select image from ${categories} where image in ${urls}`);
-  return new Set(rows.map((row) => row.url));
+  const [{ rows }, inSettings] = await Promise.all([
+    db.execute<{ url: string }>(sql`
+      select image_url as url from ${productImages} where image_url in ${urls}
+      union select imageurl from ${products} where imageurl in ${urls}
+      union select image from ${categories} where image in ${urls}`),
+    settingsMediaUrls(),
+  ]);
+  return new Set([...rows.map((row) => row.url), ...urls.filter((url) => inSettings.has(url))]);
 }
 
 /* Collections --------------------------------------------------------------------------------- */
@@ -817,11 +988,13 @@ export async function listStudioCategories() {
     name: string;
     slug: string;
     description: string | null;
+    seo_title: string | null;
+    seo_description: string | null;
     image: string | null;
     products: number;
     active: number;
   }>(sql`
-    select c.id, c.name, c.slug, c.description, c.image,
+    select c.id, c.name, c.slug, c.description, c.seo_title, c.seo_description, c.image,
       count(p.id)::int as products,
       count(p.id) filter (where p.status = 'active')::int as active
     from ${categories} c left join ${products} p on p.category_id = c.id
@@ -832,6 +1005,8 @@ export async function listStudioCategories() {
     name: row.name,
     slug: row.slug,
     description: row.description ?? '',
+    seoTitle: row.seo_title ?? '',
+    seoDescription: row.seo_description ?? '',
     image: row.image,
     products: row.products,
     active: row.active,
@@ -875,6 +1050,8 @@ export async function createCategory(actor: Actor, input: CategoryInput) {
         name: input.name,
         slug,
         description: input.description || null,
+        seoTitle: input.seoTitle || null,
+        seoDescription: input.seoDescription || null,
         sortOrder: sql`(select coalesce(max(sort_order), 0) + 1 from ${categories})`,
       }),
       recordEvent(actor, 'category.create', { type: 'category', id }, { name: input.name, slug }),
@@ -899,8 +1076,20 @@ export async function updateCategory(actor: Actor, id: string, input: CategoryIn
     });
   }
   const changes = changed(
-    { name: before.name, slug: before.slug, description: before.description },
-    { name: input.name, slug, description: input.description }
+    {
+      name: before.name,
+      slug: before.slug,
+      description: before.description,
+      seo_title: before.seoTitle,
+      seo_description: before.seoDescription,
+    },
+    {
+      name: input.name,
+      slug,
+      description: input.description,
+      seo_title: input.seoTitle,
+      seo_description: input.seoDescription,
+    }
   );
   if (Object.keys(changes).length === 0) return;
   try {
@@ -911,6 +1100,8 @@ export async function updateCategory(actor: Actor, id: string, input: CategoryIn
           name: input.name,
           slug,
           description: input.description || null,
+          seoTitle: input.seoTitle || null,
+          seoDescription: input.seoDescription || null,
           updatedAt: new Date(),
         })
         .where(eq(categories.id, id)),

@@ -7,6 +7,11 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
+/**
+ * The storefront's 404. It reads no request data (headers, cookies, the session): the root
+ * not-found is part of every route, so doing so would make every storefront page dynamic and
+ * lose its static cache. The studio has its own, in app/admin/not-found.tsx.
+ */
 export default function NotFound() {
   return (
     <div className="container-editorial section">

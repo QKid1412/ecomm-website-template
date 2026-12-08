@@ -1,11 +1,11 @@
-import { desc, eq, sql } from 'drizzle-orm';
+import { desc, eq, getTableColumns, sql } from 'drizzle-orm';
 
 import { db } from '@/app/db';
-import { adminEvents, discounts } from '@/app/db/schema';
+import { adminEvents, discountRedemptions, discounts } from '@/app/db/schema';
 import { HttpError } from '@/app/lib/api';
 import type { DiscountKind, DiscountRule } from '@/app/lib/checkout/discounts';
 
-type Row = typeof discounts.$inferSelect;
+type Row = typeof discounts.$inferSelect & { reserved: number };
 
 const toRule = (row: Row): DiscountRule => ({
   id: row.id,
@@ -17,26 +17,38 @@ const toRule = (row: Row): DiscountRule => ({
   endsAt: row.endsAt,
   maxRedemptions: row.maxRedemptions,
   redemptions: row.redemptions,
+  reserved: row.reserved,
   isActive: row.isActive,
 });
 
-/** `code` must already be normalised (upper-case). */
-export async function findDiscountByCode(code: string): Promise<DiscountRule | null> {
-  const [row] = await db.select().from(discounts).where(eq(discounts.code, code));
+/** Checkouts holding a use of the code right now, other than `exceptUser`'s own. */
+const reservedCount = (exceptUser?: string) =>
+  sql<number>`(select count(*)::int from ${discountRedemptions} r
+    where r.discount_id = ${discounts.id} and r.status = 'reserved'
+    ${exceptUser ? sql`and r.user_id is distinct from ${exceptUser}::uuid` : sql``})`;
+
+/**
+ * `code` must already be normalised (upper-case). The customer's own hold on the code is not
+ * counted against them (it gives way when they start a new payment).
+ */
+export async function findDiscountByCode(
+  code: string,
+  userId?: string
+): Promise<DiscountRule | null> {
+  const [row] = await db
+    .select({ ...getTableColumns(discounts), reserved: reservedCount(userId) })
+    .from(discounts)
+    .where(eq(discounts.code, code));
   return row ? toRule(row) : null;
 }
-
-/** A statement for the order's batch: counts one redemption of the code. */
-export const redeemDiscount = (discountId: string) =>
-  db
-    .update(discounts)
-    .set({ redemptions: sql`${discounts.redemptions} + 1` })
-    .where(eq(discounts.id, discountId));
 
 /* Studio -------------------------------------------------------------------------------------- */
 
 export async function listDiscounts() {
-  const rows = await db.select().from(discounts).orderBy(desc(discounts.createdAt));
+  const rows = await db
+    .select({ ...getTableColumns(discounts), reserved: reservedCount() })
+    .from(discounts)
+    .orderBy(desc(discounts.createdAt));
   return rows.map((row) => ({
     ...toRule(row),
     startsAt: row.startsAt?.toISOString() ?? null,
@@ -106,7 +118,7 @@ export async function createDiscount(actor: Actor, input: DiscountInput) {
 export async function updateDiscount(actor: Actor, id: string, input: DiscountInput) {
   const [before] = await db.select().from(discounts).where(eq(discounts.id, id));
   if (!before) throw new HttpError(404, 'Discount not found');
-  const was = serialise(toRule(before));
+  const was = serialise(toRule({ ...before, reserved: 0 }));
   const now = serialise(input);
   const changes = Object.fromEntries(
     (Object.keys(now) as (keyof typeof now)[]).flatMap((key) =>

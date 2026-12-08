@@ -17,6 +17,9 @@ export default {
   deployment: {
     provider: 'vercel',
     framework: 'nextjs',
+    // The store does not ship @vercel/analytics; with this on, vibe-deploy would offer to edit
+    // app/layout.tsx and package.json. Turn it on after adding the component yourself.
+    analytics: false,
   },
   services: {
     github: true,
@@ -50,7 +53,9 @@ export default {
       webhook: {
         enabled: true,
         path: '/api/webhooks/stripe',
-        events: ['payment_intent.succeeded'],
+        // succeeded: records the order even if the shopper's browser never returns.
+        // refunded: keeps orders in step with refunds made in the Stripe dashboard.
+        events: ['payment_intent.succeeded', 'charge.refunded'],
       },
     },
   },
@@ -68,7 +73,9 @@ export default {
     enabled: true,
     configPath: 'drizzle.config.ts',
     directory: 'app/db/migrations',
-    generate: true,
+    // Migrations are generated during development and committed (npm run db:generate), so a
+    // deploy applies exactly what is in git.
+    generate: false,
     allowDestructive: false,
   },
   secrets: [
@@ -80,7 +87,13 @@ export default {
     {
       key: 'OWNER_EMAIL',
       description:
-        'Your email. Sign up with it on the deployed store and confirm it: that account becomes the admin.',
+        'Your email. Sign up with it on the deployed store and confirm it: that account becomes the admin. Until your own domain is verified in Resend, confirmation emails reach only the address you signed up to Resend with, so use that address (or set up Google sign-in).',
+    },
+    {
+      key: 'OWNER_SETUP_TOKEN',
+      description:
+        'Optional fallback if the OWNER_EMAIL confirmation email cannot reach you: a long random code. Sign in with any account, open /admin/setup and enter it (works only while the store has no admin). Remove it afterwards.',
+      optional: true,
     },
     {
       key: 'AUTH_GOOGLE_ID',
@@ -100,7 +113,24 @@ export default {
       // ISO 4217, two-decimal currencies (USD, EUR, GBP, CAD, AUD …). Set once, before the first sale.
       NEXT_PUBLIC_STORE_CURRENCY: 'USD',
     },
-    required: ['AUTH_SECRET', 'DATABASE_URL', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET'],
+    // Checked after the providers have contributed theirs: a missing one stops the deploy before
+    // the build, instead of a site that fails at checkout or at its first upload.
+    required: [
+      'AUTH_SECRET',
+      'OWNER_EMAIL',
+      'NEXT_PUBLIC_APP_URL',
+      'DATABASE_URL',
+      'DATABASE_URL_UNPOOLED',
+      'STRIPE_SECRET_KEY',
+      'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY',
+      'STRIPE_WEBHOOK_SECRET',
+      'R2_ENDPOINT',
+      'R2_ACCESS_KEY_ID',
+      'R2_SECRET_ACCESS_KEY',
+      'R2_BUCKET_NAME',
+      'RESEND_API_KEY',
+      'RESEND_FROM_EMAIL',
+    ],
   },
   healthCheckPath: '/api/health',
 };

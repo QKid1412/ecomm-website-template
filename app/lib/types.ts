@@ -1,6 +1,7 @@
 export interface ProductImage {
   id: string;
   image_url: string;
+  alt_text?: string | null;
   is_primary: boolean;
   display_order: number;
 }
@@ -72,4 +73,6 @@ export interface Category {
   slug: string;
   description: string;
   image: string;
+  seo_title?: string | null;
+  seo_description?: string | null;
 }

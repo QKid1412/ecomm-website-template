@@ -18,6 +18,10 @@ export function variantOptions(
   });
 }
 
+/** A product's option names in order, skipping unset ones, e.g. ['Size', 'Colour']. */
+export const optionNames = (option1: string | null, option2: string | null) =>
+  [option1, option2].filter((name): name is string => !!name);
+
 /** "45 cm / Gold"; empty for a single-option product. */
 export const variantLabel = (options: VariantOption[]) =>
   options.map((option) => option.value).join(' / ');

@@ -2,6 +2,7 @@ import type Stripe from 'stripe';
 
 import { HttpError } from '@/app/lib/api';
 import { fulfilPaymentIntent } from '@/app/lib/checkout/fulfil';
+import { reconcileStripeRefund } from '@/app/lib/checkout/status';
 import { stripe } from '@/app/lib/stripe-server';
 
 const ok = (body: Record<string, unknown>) => Response.json({ received: true, ...body });
@@ -30,6 +31,14 @@ export async function POST(request: Request) {
     return Response.json({ error: 'Invalid signature' }, { status: 400 });
   }
 
+  if (event.type === 'charge.refunded') {
+    try {
+      return ok({ outcome: await reconcileStripeRefund(event.data.object.id) });
+    } catch (error) {
+      console.error(`Webhook ${event.id} failed; Stripe will retry`, error);
+      return Response.json({ error: 'Temporary failure' }, { status: 500 });
+    }
+  }
   if (event.type !== 'payment_intent.succeeded') return ok({ ignored: event.type });
 
   const paymentIntent = event.data.object;

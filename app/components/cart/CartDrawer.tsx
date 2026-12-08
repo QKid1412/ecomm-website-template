@@ -8,7 +8,13 @@ import { toast } from 'sonner';
 
 import { useAuth } from '@/app/context/AuthContext';
 import { useSettings } from '@/app/components/SettingsProvider';
-import { freeShippingRemaining, shippingFor } from '@/app/lib/settings';
+import { shippingFor } from '@/app/lib/settings';
+import {
+  FreeShippingProgress,
+  LineProblem,
+  bagBlocked,
+  lineMax,
+} from '@/app/components/cart/CartLineParts';
 import { formatPrice } from '@/app/lib/format';
 import { describeVariant } from '@/app/lib/variants';
 import { useStore } from '@/app/lib/store';
@@ -20,7 +26,7 @@ import { Button } from '@/app/components/ui/button';
 
 export function CartDrawer() {
   const { cartOpen, closeCart } = useUIStore();
-  const { cart, removeFromCart, updateQuantity } = useStore();
+  const { cart, removeFromCart, updateQuantity, refreshCart } = useStore();
   const { user } = useAuth();
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
@@ -28,16 +34,15 @@ export function CartDrawer() {
   useEffect(() => setMounted(true), []);
 
   useEffect(() => {
-    // Reconcile with the server copy whenever a signed-in shopper opens the cart.
-    if (cartOpen && user && mounted) {
-      useStore.getState().fetchCart();
-    }
-  }, [cartOpen, user, mounted]);
+    // Prices and stock may have changed since the products were added.
+    if (cartOpen && mounted) void refreshCart(Boolean(user));
+  }, [cartOpen, user, mounted, refreshCart]);
 
   const subtotal = cart.reduce((sum, item) => sum + item.variant.price * item.quantity, 0);
   const rule = useSettings().shipping;
-  const remaining = freeShippingRemaining(Math.round(subtotal * 100), rule) / 100;
   const shipping = shippingFor(Math.round(subtotal * 100), rule) / 100;
+  const itemCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const blocked = bagBlocked(cart);
 
   const handleCheckout = () => {
     closeCart();
@@ -47,7 +52,7 @@ export function CartDrawer() {
   return (
     <Overlay open={cartOpen} onClose={closeCart} side="right" label="Shopping bag">
       <OverlayHeader
-        title={`Your bag${cart.length > 0 ? ` (${cart.length})` : ''}`}
+        title={`Your bag${itemCount > 0 ? ` (${itemCount})` : ''}`}
         onClose={closeCart}
         closeLabel="Close bag"
       />
@@ -109,6 +114,7 @@ export function CartDrawer() {
                           {describeVariant(item.product, item.variant)}
                         </p>
                       ) : null}
+                      <LineProblem item={item} />
                     </div>
 
                     <div className="flex items-center justify-between gap-3">
@@ -116,7 +122,7 @@ export function CartDrawer() {
                         size="sm"
                         label={item.product.name}
                         value={item.quantity}
-                        max={Math.max(item.product.stock || 99, 1)}
+                        max={lineMax(item)}
                         onChange={(quantity) => updateQuantity(item.variant.id, quantity)}
                       />
                       <button
@@ -137,15 +143,9 @@ export function CartDrawer() {
           </div>
 
           <div className="border-t border-border px-gutter py-6">
-            {remaining > 0 ? (
-              <p className="mb-4 text-caption text-muted-foreground">
-                {formatPrice(remaining)} away from complimentary shipping.
-              </p>
-            ) : (
-              <p className="mb-4 text-caption text-muted-foreground">
-                Complimentary shipping applied.
-              </p>
-            )}
+            <div className="mb-4 empty:hidden">
+              <FreeShippingProgress subtotal={subtotal} rule={rule} />
+            </div>
 
             <div className="flex items-baseline justify-between">
               <span className="eyebrow text-foreground">Subtotal</span>
@@ -157,9 +157,21 @@ export function CartDrawer() {
                 : 'Shipping is on us.'}
             </p>
 
-            <Button full size="lg" className="mt-6" data-autofocus onClick={handleCheckout}>
-              Checkout
+            <Button
+              full
+              size="lg"
+              className="mt-6"
+              data-autofocus
+              onClick={handleCheckout}
+              disabled={blocked}
+            >
+              {user ? 'Checkout' : 'Sign in to check out'}
             </Button>
+            {blocked ? (
+              <p role="status" className="mt-3 text-caption text-destructive">
+                Some items in your bag need attention first.
+              </p>
+            ) : null}
             <button
               type="button"
               onClick={closeCart}

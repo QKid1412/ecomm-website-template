@@ -12,6 +12,7 @@ interface StoredImage {
   id: string;
   url: string;
   isPrimary: boolean;
+  alt: string;
 }
 
 interface Pending {
@@ -201,6 +202,30 @@ export function ImageManager({ productId, images }: { productId: string; images:
                   Remove
                 </button>
               </div>
+              <label className="block px-2 pb-2">
+                <span className="sr-only">Description of image {index + 1}</span>
+                <input
+                  type="text"
+                  defaultValue={image.alt}
+                  maxLength={200}
+                  placeholder="Describe the image"
+                  disabled={busy}
+                  onBlur={(event) => {
+                    const alt = event.target.value.trim();
+                    if (alt === image.alt) return;
+                    run(
+                      () =>
+                        call(`${base}/${image.id}`, {
+                          method: 'PATCH',
+                          headers: { 'content-type': 'application/json' },
+                          body: JSON.stringify({ alt }),
+                        }),
+                      'Description saved'
+                    );
+                  }}
+                  className="h-9 w-full rounded-md border border-input bg-background px-2 text-caption"
+                />
+              </label>
             </li>
           ))}
         </ul>
