@@ -8,7 +8,7 @@ setting.
 
 | Section | Controls |
 | --- | --- |
-| **Store** | Store name (wordmark, titles, emails), tagline, contact email (contact page), announcement bar (empty hides it), footer note |
+| **Store** | Store name (wordmark, titles, emails), tagline, contact email (contact page, and where new-order emails go — switch them off with "Email me about every paid order"), announcement bar (empty hides it), footer note |
 | **Brand** | Logo (replaces the typeset name in the header and footer), browser icon, and the default share image for social media |
 | **Theme** | One of five presets; optional background, button and accent colours; corner style; heading and body fonts. Colours that would make text hard to read are refused |
 | **Home page** | The home page's sections, top to bottom: show or hide each, reorder them, and edit what each shows (see below) |
@@ -43,6 +43,43 @@ arrows to move it.
 
 Images uploaded in Settings are checked and re-encoded by the server like product photos, and
 stored in the same private storage (R2, or `LOCAL_MEDIA_DIR` in development).
+
+## Products in bulk: CSV export and import
+
+**Products → Export CSV** downloads every product, one row per variant. **Import CSV** reads a
+file in the same format, shows what would change, and saves nothing until you confirm. Use it to
+load a catalogue, or to edit many prices, names or stock levels in a spreadsheet.
+
+| Column | Meaning |
+| --- | --- |
+| `handle` | The product's URL name (`/products/<handle>`). Rows with the same handle are one product. Required |
+| `name`, `description`, `seo_title`, `seo_description` | Product fields, read from the product's first row. `name` is required |
+| `status` | `draft`, `active` or `archived`; new products default to `draft`. A published product cannot go back to draft |
+| `collection` | A collection's handle or name. It must exist already |
+| `featured` | `yes` or `no` |
+| `option1_name`, `option2_name` | Up to two option names (e.g. Colour, Size) |
+| `option1_value`, `option2_value`, `sku` | This row's variant. Existing variants are matched by SKU, else by their option values |
+| `price` | The variant's price, e.g. `45.00`. Required |
+| `stock` | The stock level to set. A change to an existing variant is recorded as a stock adjustment, like one made in Inventory |
+| `variant_active` | `yes` or `no` |
+
+Columns you leave out keep their current values. An import never deletes products or variants
+(archive them, or make a variant inactive), and images are added in the product editor. Every
+row is checked with the same rules as the product editor; if any row has a problem nothing is
+imported, and each problem is listed with its line. A file can hold up to 2,000 rows and create
+or change up to 100 products; split larger catalogues. Exported cells that a spreadsheet would
+run as a formula are prefixed with `'`, which the import removes again.
+
+## Customers, media and emails
+
+- **Customers** lists every account with its orders, amount spent (orders kept, net of refunds)
+  and last order. It is read-only: customers manage their own details from their account.
+- **Media** shows every stored image and where it is used — products, collections, Settings —
+  and deletes images nothing uses. **Remove unused images** clears those over a day old, left by
+  uploads that were never saved.
+- **Emails** to customers (order confirmation, shipping, tracking, cancellation, refunds,
+  password reset, email confirmation, back-in-stock) are sent as plain text and simple HTML,
+  from your store's name. With a contact email set, the store is emailed about every paid order.
 
 ### Theme presets
 
@@ -134,4 +171,5 @@ new field has a value immediately and no migration is needed.
 Interface wording that is not store-specific — button labels, form errors, account and checkout
 copy, the empty-state messages — is in the components. Search for the text and edit it there.
 Email wording is in [`app/lib/checkout/order-email.ts`](app/lib/checkout/order-email.ts) and
-[`app/lib/auth/recovery.ts`](app/lib/auth/recovery.ts).
+[`app/lib/auth/recovery.ts`](app/lib/auth/recovery.ts); the HTML layout is in
+[`app/lib/email-html.ts`](app/lib/email-html.ts).

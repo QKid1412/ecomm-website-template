@@ -26,7 +26,9 @@ vibe-deploy, custom domain included.
   or refunding a shipped one (returned products are restocked by hand in Inventory). Partial
   refunds are made in the Stripe dashboard; the store records them through the
   `charge.refunded` webhook.
-- **Sign-in is required to check out** (no guest checkout).
+- **Sign-in is required to check out** (no guest checkout). Orders belong to an account, which
+  gives customers their order history, tracking and reviews, and keeps order access simple to
+  secure. Guest checkout would need a signed order link in place of the account check.
 
 ## Ideas
 
@@ -34,7 +36,7 @@ vibe-deploy, custom domain included.
 - Stripe Tax
 - Gift cards and automatic discounts (no code)
 - Staff roles (orders-only, catalogue-only)
-- Product CSV import/export
 - Multiple languages
 - Custom pages (FAQ, size guide) edited in the studio
-- Logo upload alongside the text wordmark
+- Images in the CSV import (by URL, fetched and re-encoded)
+- Abandoned-cart emails

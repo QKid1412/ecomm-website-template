@@ -2,7 +2,11 @@ import { formatPrice } from '../format';
 import { siteUrl } from '../site';
 import type { Tracking } from '../tracking';
 
-/** Customer emails for an order's milestones. Pure: the caller loads the order and sends. */
+/**
+ * Emails for an order's milestones: to the customer, and to the store about a paid order. Pure:
+ * the caller loads the order and sends. A link on a line of its own becomes the HTML email's
+ * button (see email-html.ts).
+ */
 
 /**
  * refunded: sold out at payment · returned: refunded in full after it shipped · tracking: new or
@@ -24,6 +28,37 @@ interface EmailOrder {
   items: { product: { name: string }; variant: string; quantity: number; price: number }[];
 }
 
+interface OwnerOrder extends EmailOrder {
+  shipping_address?: unknown;
+}
+
+const itemName = (item: EmailOrder['items'][number]) =>
+  `${item.product.name}${item.variant ? ` (${item.variant})` : ''}`;
+
+/** The note to the store's contact address about a paid order. */
+export function composeOwnerOrderEmail(order: OwnerOrder) {
+  const ref = order.id.slice(0, 8).toUpperCase();
+  const address = (order.shipping_address ?? {}) as Record<string, unknown>;
+  const field = (key: string) => (typeof address[key] === 'string' ? (address[key] as string) : '');
+  const customer = [field('fullName'), field('email')].filter(Boolean).join(', ');
+  const place = [field('city'), field('state'), field('country')].filter(Boolean).join(', ');
+  const count = order.items.reduce((sum, item) => sum + item.quantity, 0);
+  const lines = order.items.map((item) => `  ${item.quantity} × ${itemName(item)}`).join('\n');
+  const code = order.discount ? ` (code ${order.discount.code})` : '';
+  const who = customer ? `For ${customer}${place ? `, shipping to ${place}` : ''}.` : '';
+  return {
+    subject: `New order ${ref} — ${formatPrice(order.total)}`,
+    text: [
+      `A new order has been paid: ${count} ${count === 1 ? 'item' : 'items'}, ${formatPrice(order.total)}${code}.`,
+      lines,
+      who,
+      `${siteUrl()}/admin/orders/${order.id}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+  };
+}
+
 export function composeOrderEmail(
   kind: OrderEmailKind,
   order: EmailOrder,
@@ -34,7 +69,7 @@ export function composeOrderEmail(
   const lines = order.items
     .map(
       (item) =>
-        `  ${item.quantity} × ${item.product.name}${item.variant ? ` (${item.variant})` : ''} — ${formatPrice(item.price * item.quantity)}`
+        `  ${item.quantity} × ${itemName(item)} — ${formatPrice(item.price * item.quantity)}`
     )
     .join('\n');
   const totals = [
@@ -50,39 +85,38 @@ export function composeOrderEmail(
   const shipment = tracking
     ? `Tracking: ${tracking.carrier ? `${tracking.carrier} ` : ''}${tracking.number}\n\n`
     : '';
+  const refundTiming = 'Refunds can take 5–10 business days to appear.';
 
   switch (kind) {
     case 'confirmed':
       return {
         subject: `Your order ${ref}`,
-        text: `Thank you. We have received your order.\n\n${lines}\n\n${totals}\n\nWe will write again when it ships. Your order: ${link}`,
+        text: `Thank you. We have received your order.\n\n${lines}\n\n${totals}\n\nWe will write again when it ships.\n\n${link}`,
       };
     case 'shipped':
       return {
         subject: `Order ${ref} is on its way`,
-        text: `Your order has shipped.\n\n${lines}\n\n${shipment}Your order: ${link}`,
+        text: `Your order has shipped.\n\n${lines}\n\n${shipment}${link}`,
       };
     case 'tracking':
       return {
         subject: `Tracking for order ${ref}`,
-        text: `Here is the tracking for your order.
-
-${shipment}Your order: ${link}`,
+        text: `Here is the tracking for your order.\n\n${shipment}${link}`,
       };
     case 'cancelled':
       return {
         subject: `Order ${ref} was cancelled`,
-        text: `Your order was cancelled and ${formatPrice(order.total)} refunded to your card. Refunds can take 5–10 business days to appear.\n\nYour order: ${link}`,
+        text: `Your order was cancelled and ${formatPrice(order.total)} refunded to your card. ${refundTiming}\n\n${link}`,
       };
     case 'refunded':
       return {
         subject: `Order ${ref}: a product sold out`,
-        text: `A product in your order sold out just before your payment completed, so nothing was sent and ${formatPrice(order.total)} was refunded to your card in full. Refunds can take 5–10 business days to appear.\n\nYour order: ${link}`,
+        text: `A product in your order sold out just before your payment completed, so nothing was sent and ${formatPrice(order.total)} was refunded to your card in full. ${refundTiming}\n\n${link}`,
       };
     case 'returned':
       return {
         subject: `Order ${ref} has been refunded`,
-        text: `We have refunded ${formatPrice(order.total)} for your order to your card in full. Refunds can take 5–10 business days to appear.\n\nYour order: ${link}`,
+        text: `We have refunded ${formatPrice(order.total)} for your order to your card in full. ${refundTiming}\n\n${link}`,
       };
   }
 }

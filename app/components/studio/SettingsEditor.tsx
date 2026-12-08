@@ -22,7 +22,15 @@ import {
   type ThemeId,
 } from '@/app/lib/themes';
 import { call, fieldErrors, fromCents, json, toCents } from './api';
-import { type Errors, ColourField, ImageField, Section, Text, inputClass } from './settings/fields';
+import {
+  type Errors,
+  ColourField,
+  ImageField,
+  Section,
+  Text,
+  Toggle,
+  inputClass,
+} from './settings/fields';
 import { type Choices, HomeSections } from './settings/HomeSections';
 import { PreviewDialog } from './settings/PreviewDialog';
 
@@ -244,8 +252,18 @@ export function SettingsEditor({ initial, choices }: { initial: StoreSettings; c
               value={settings.contactEmail}
               max={254}
               errors={errors}
-              hint="Shown on the contact page; empty hides it"
+              hint="Shown on the contact page, and where new-order emails go; empty hides it"
               onChange={(v) => set('contactEmail', v)}
+            />
+            <Toggle
+              label="Email me about every paid order"
+              checked={settings.notifications.newOrders}
+              hint={
+                settings.contactEmail
+                  ? `Sent to ${settings.contactEmail}`
+                  : 'Add a contact email above to receive them'
+              }
+              onChange={(newOrders) => set('notifications', { newOrders })}
             />
             <Text
               label="Announcement"

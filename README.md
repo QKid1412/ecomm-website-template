@@ -61,7 +61,8 @@ domain included.
 - **Overview:** orders to ship, revenue (30 days and all time, with its definition), best sellers,
   low stock, open messages and recent activity
 - **Products:** create, edit, publish, archive; options and variants; SKUs; images (upload,
-  reorder, replace, describe); stock changes only by add/remove with a reason; preview before publishing
+  reorder, replace, describe); stock changes only by add/remove with a reason; preview before
+  publishing; CSV export and import (previewed, validated like the editor) for bulk edits
 - **Inventory:** stock for every variant with low/out-of-stock filters, 30-day sales, what waits
   to be packed, and recent stock changes
 - **Collections:** create, rename, reorder, cover images, search-engine fields; deleting one moves its
@@ -69,13 +70,16 @@ domain included.
 - **Orders:** search and paging; an order page with ship (carrier and tracking number, emailed to
   the customer), deliver, cancel (refund and restock) or refund after shipping (with a reason),
   tracking corrections, internal notes and the full history
+- **Customers:** every account with its orders, amount spent and last order
 - **Messages:** the contact-form inbox (open/handled) and newsletter sign-ups
+- **Media:** every stored image, where it is used, and removal of unused ones
 - **Discounts:** percent or fixed codes with minimum order, start/end dates and usage limits
 - **Settings:** store name, logo, browser icon and share image; theme (5 presets, background,
   button and accent colours checked for contrast, corners, fonts); home-page sections; about and
   policy pages; social links; shipping rates; low-stock level; SEO — previewed on the real store
   at desktop and phone width before publishing
 - An activity log of every studio change, including order moves and refunds made in Stripe
+- Emails in text and HTML from the store's name, and an email to the store for every paid order
 
 **Built to be safe by default**
 

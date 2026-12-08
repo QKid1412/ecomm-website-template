@@ -98,6 +98,18 @@ class Client {
     return { ok: Boolean(session.data?.user?.id), code: location.searchParams.get('code') };
   }
 
+  /** A request with a raw body of the given type (a CSV upload, say). */
+  async send(method: string, path: string, body: string, contentType: string) {
+    const response = await fetch(BASE + path, {
+      method,
+      redirect: 'manual',
+      headers: this.headers({ 'content-type': contentType }),
+      body,
+    });
+    this.store(response);
+    return response;
+  }
+
   /** A page request (not JSON), without following redirects. */
   async page(path: string, extraHeaders: Record<string, string> = {}) {
     const response = await fetch(BASE + path, {
@@ -2966,6 +2978,218 @@ describe('studio inventory', () => {
     assert.equal(event.action, 'inventory.add');
     assert.equal(event.actor_id, fulfilAdmin.id);
     assert.deepEqual(event.changes.stock, [3, 5]);
+  });
+});
+
+// --- Studio catalogue tools: CSV, customers, media, order emails
+
+describe('studio catalogue tools', () => {
+  let tools: Awaited<ReturnType<typeof createUser>>;
+  let collectionSlug: string;
+  let piece: { id: string; slug: string; variant: string };
+  const newHandle = `sec-${RUN}-csv-lamp`;
+  const importCsv = (client: Client, csv: string, apply = false, type = 'text/csv') =>
+    client.send('POST', `/api/admin/products/import${apply ? '?apply=1' : ''}`, csv, type);
+
+  before(async () => {
+    tools = await createUser('tools-admin');
+    createdUserIds.push(tools.id);
+    await sql`insert into user_roles (user_id, role_id) select ${tools.id}, id from roles where name = 'admin'`;
+    [{ slug: collectionSlug }] = await sql`select slug from categories where id = ${CATEGORY}`;
+    const created = await tools.client.json('POST', '/api/admin/products', {
+      name: `=HYPERLINK("https://evil.example") ${RUN}`,
+      status: 'active',
+      category_id: CATEGORY,
+      variants: [{ price: '12.00', stock: 3, sku: `SEC-${RUN}-CSV` }],
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    const [row] =
+      await sql`select p.id, p.slug, v.id as variant from products p join product_variants v on v.product_id = p.id where p.id = ${created.data!.product.id}`;
+    piece = row as typeof piece;
+    testProductIds.push(piece.id);
+  });
+  after(async () => {
+    const [created] = await sql`select id from products where slug = ${newHandle}`;
+    if (created) testProductIds.push(created.id);
+  });
+
+  it('exports products to administrators only, with formulas neutralised', async () => {
+    assert.equal((await anon.json('GET', '/api/admin/products/export')).status, 401);
+    assert.equal((await B.client.json('GET', '/api/admin/products/export')).status, 403);
+    const response = await tools.client.page('/api/admin/products/export');
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type') ?? '', /^text\/csv/);
+    assert.match(response.headers.get('content-disposition') ?? '', /^attachment; filename=/);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    assert.deepEqual([...bytes.slice(0, 3)], [0xef, 0xbb, 0xbf], 'a UTF-8 byte-order mark');
+    const csv = new TextDecoder().decode(bytes); // drops the mark
+    assert.ok(csv.startsWith('handle,name,status,collection'));
+    const line = csv.split('\r\n').find((row) => row.startsWith(`${piece.slug},`))!;
+    assert.ok(line, 'the product is exported');
+    assert.ok(line.includes(`"'=HYPERLINK(""https://evil.example"") ${RUN}"`), line);
+  });
+
+  it('imports only from administrators, only as text/csv', async () => {
+    const csv = `handle,name,price\n${newHandle},Lamp,10`;
+    assert.equal((await importCsv(anon, csv)).status, 401);
+    assert.equal((await importCsv(B.client, csv)).status, 403);
+    assert.equal((await importCsv(tools.client, csv, false, 'text/plain')).status, 415);
+    assert.equal((await importCsv(tools.client, csv, false, 'application/json')).status, 415);
+    const [none] = await sql`select id from products where slug = ${newHandle}`;
+    assert.equal(none, undefined);
+  });
+
+  it('previews without writing, refuses a file with any invalid row, then applies exactly the plan', async () => {
+    const header =
+      'handle,name,status,collection,option1_name,option1_value,sku,price,stock,variant_active';
+    const rows = [
+      `${newHandle},CSV Lamp ${RUN},draft,${collectionSlug},Colour,Black,,45.00,4,yes`,
+      `${newHandle},,,,,White,,45.00,2,yes`,
+      `${piece.slug},Renamed ${RUN},active,${collectionSlug},,,SEC-${RUN}-CSV,14.50,9,yes`,
+    ];
+    const valid = [header, ...rows].join('\n');
+
+    const preview = await importCsv(tools.client, valid);
+    assert.equal(preview.status, 200);
+    const { plan } = (await preview.json()) as { plan: any };
+    assert.deepEqual(plan.summary, { create: 1, update: 1, unchanged: 0, invalid: 0 });
+    assert.equal((await sql`select id from products where slug = ${newHandle}`).length, 0);
+    assert.equal(await stockOf(piece.id), 3, 'a preview writes nothing');
+
+    const invalid = await importCsv(
+      tools.client,
+      `${valid}\nsec-${RUN}-bad,Bad,draft,,,,,0,1,yes`,
+      true
+    );
+    assert.equal(invalid.status, 400);
+    assert.equal((await sql`select id from products where slug = ${newHandle}`).length, 0);
+    assert.equal(await stockOf(piece.id), 3, 'nothing applied when any row is invalid');
+
+    const applied = await importCsv(tools.client, valid, true);
+    assert.equal(applied.status, 200);
+    const { results } = (await applied.json()) as { results: { handle: string; action: string }[] };
+    assert.deepEqual(
+      results.map((r) => [r.handle, r.action]).sort(),
+      [
+        [newHandle, 'created'],
+        [piece.slug, 'updated'],
+      ].sort()
+    );
+
+    const [lamp] =
+      await sql`select p.id, p.status, count(v.id)::int as variants, sum(v.stock)::int as stock from products p join product_variants v on v.product_id = p.id where p.slug = ${newHandle} group by p.id`;
+    assert.deepEqual([lamp.status, lamp.variants, lamp.stock], ['draft', 2, 6]);
+    testProductIds.push(lamp.id);
+    const [edited] =
+      await sql`select p.name, v.price, v.stock from products p join product_variants v on v.product_id = p.id where p.id = ${piece.id}`;
+    assert.deepEqual(
+      [edited.name, Number(edited.price), edited.stock],
+      [`Renamed ${RUN}`, 14.5, 9]
+    );
+    const [moved] =
+      await sql`select action, reason, changes from admin_events where entity_id = ${piece.variant} order by created_at desc limit 1`;
+    assert.deepEqual(
+      [moved.action, moved.reason, moved.changes.stock],
+      ['inventory.add', 'CSV import', [3, 9]]
+    );
+
+    const again = await importCsv(tools.client, valid, true);
+    const repeat = (await again.json()) as { plan: any; results: unknown[] };
+    assert.equal(repeat.plan.summary.unchanged, 2, 'importing the same file twice changes nothing');
+    assert.deepEqual(repeat.results, []);
+  });
+
+  it('shows customers to administrators only', async () => {
+    assert.equal((await B.client.page('/admin/customers')).status, 404);
+    assert.equal((await B.client.page(`/admin/customers/${A.id}`)).status, 404);
+    const list = await tools.client.page(`/admin/customers?q=${encodeURIComponent(A.email)}`);
+    assert.equal(list.status, 200);
+    assert.ok((await list.text()).includes(A.email));
+    const detail = await tools.client.page(`/admin/customers/${A.id}`);
+    assert.equal(detail.status, 200);
+    assert.ok((await detail.text()).includes(A.email));
+    assert.equal((await tools.client.page(`/admin/customers/${randomUUID()}`)).status, 404);
+    assert.equal((await tools.client.page('/admin/customers/not-an-id')).status, 404);
+  });
+
+  it('deletes only unused stored images, for administrators only', async () => {
+    assert.equal(
+      (await B.client.json('DELETE', '/api/admin/media', { url: '/media/x' })).status,
+      403
+    );
+    assert.equal(
+      (await tools.client.json('DELETE', '/api/admin/media', { url: '/media/x' })).status,
+      404
+    );
+    assert.equal(
+      (await tools.client.json('DELETE', '/api/admin/media', { url: '/media/x', force: true }))
+        .status,
+      400
+    );
+    assert.equal(
+      (await tools.client.json('DELETE', '/api/admin/media', { url: '/images/hero.webp' })).status,
+      404,
+      'repository images are never deleted'
+    );
+    const stored = await upload(
+      tools.client,
+      '/api/admin/media',
+      imageForm(png(64, 64), 'a.png', 'image/png')
+    );
+    if (stored.status === 503) return; // no image storage configured for this run
+    assert.equal(stored.status, 201);
+    const url = stored.data.image.url as string;
+    assert.equal((await tools.client.page('/admin/media')).status, 200);
+    assert.equal((await B.client.page('/admin/media')).status, 404);
+
+    const [category] = await sql`select image from categories where id = ${CATEGORY}`;
+    await sql`update categories set image = ${url} where id = ${CATEGORY}`;
+    try {
+      const inUse = await tools.client.json('DELETE', '/api/admin/media', { url });
+      assert.equal(inUse.status, 409);
+      assert.equal(inUse.data!.code, 'IN_USE');
+      assert.equal((await fetch(`${BASE}${url}`)).status, 200);
+    } finally {
+      await sql`update categories set image = ${category.image} where id = ${CATEGORY}`;
+    }
+    assert.equal((await tools.client.json('DELETE', '/api/admin/media', { url })).status, 200);
+    assert.equal((await fetch(`${BASE}${url}`)).status, 404);
+    const [event] =
+      await sql`select action from admin_events where actor_id = ${tools.id} and action = 'media.delete'`;
+    assert.ok(event, 'the deletion is in the activity log');
+  });
+
+  it('emails the store about a paid order only when Settings asks for it', async () => {
+    const { withDefaults } = await import('../../app/lib/settings');
+    const [row] = await sql`select settings from store_settings where id = 1`;
+    const original = withDefaults(row?.settings);
+    const owner = `owner-${RUN}@store.test`;
+    const save = (newOrders: boolean) =>
+      tools.client.json('PUT', '/api/admin/settings', {
+        ...original,
+        contactEmail: owner,
+        notifications: { newOrders },
+      });
+    const buyer = await createUser('owner-alert');
+    createdUserIds.push(buyer.id);
+    try {
+      assert.equal((await save(true)).status, 200);
+      const { orderId } = await placeOrder(buyer, 1);
+      const [alert] = await emailsTo(owner, orderId);
+      assert.ok(alert, 'the owner was emailed');
+      assert.match(alert.subject, new RegExp(`^New order ${orderId.slice(0, 8).toUpperCase()} — `));
+      const customer = (await emailsTo(buyer.email, orderId))[0] as { text: string; html?: string };
+      assert.match(customer.html ?? '', /<a href="[^"]+\/orders\//, 'customer emails carry HTML');
+
+      assert.equal((await save(false)).status, 200);
+      const since = Date.now();
+      const second = await placeOrder(buyer, 1);
+      await emailsTo(buyer.email, second.orderId, { since }); // the customer's, sent alongside
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      assert.equal((await emailsTo(owner, second.orderId, { since, atLeast: 0 })).length, 0);
+    } finally {
+      await tools.client.json('PUT', '/api/admin/settings', original);
+    }
   });
 });
 

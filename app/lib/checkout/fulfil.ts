@@ -15,7 +15,7 @@ import { HttpError, unwrap } from '@/app/lib/api';
 import { refundInFull, stripe } from '@/app/lib/stripe-server';
 
 import { fromStripeShipping, verifyPaymentIntentForOrder } from './payment';
-import { notifyCustomer } from './status';
+import { notifyCustomer, notifyOwner } from './status';
 
 /**
  * The one path from a payment to an order, used by the browser and the Stripe webhook alike.
@@ -90,6 +90,7 @@ export async function fulfilPaymentIntent(paymentIntentId: string, userId: strin
     order.items = await snapshotLines(lines);
     const created = await createOrder(order);
     notifyCustomer(created.id, 'confirmed');
+    notifyOwner(created.id);
     return created;
   } catch (error) {
     if (error instanceof DuplicatePaymentError) {

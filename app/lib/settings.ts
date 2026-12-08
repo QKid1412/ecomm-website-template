@@ -149,6 +149,11 @@ export interface StoreSettings {
     /** At or below this, a variant shows "Only N left" and counts as low stock in the studio. */
     lowStockThreshold: number;
   };
+  /** Emails to the store's contact address. */
+  notifications: {
+    /** An email for every paid order. */
+    newOrders: boolean;
+  };
   theme: ThemeChoice;
 }
 
@@ -259,6 +264,7 @@ export const DEFAULT_SETTINGS: StoreSettings = {
   footerNote: 'An independent store.',
   shipping: { flatRateCents: 800, freeFromCents: 15000 },
   inventory: { lowStockThreshold: LOW_STOCK_THRESHOLD },
+  notifications: { newOrders: true },
   theme: {
     preset: 'atelier',
     accent: null,
@@ -441,6 +447,7 @@ export function parseSettings(input: unknown): Parsed<StoreSettings> {
     'footerNote',
     'shipping',
     'inventory',
+    'notifications',
     'theme',
   ]);
 
@@ -508,6 +515,7 @@ export function parseSettings(input: unknown): Parsed<StoreSettings> {
   const social = object(root.social, 'social', Object.keys(SOCIAL_NETWORKS));
   const shipping = object(root.shipping, 'shipping', ['flatRateCents', 'freeFromCents']);
   const inventory = object(root.inventory, 'inventory', ['lowStockThreshold']);
+  const notifications = object(root.notifications, 'notifications', ['newOrders']);
   const theme = object(root.theme, 'theme', [
     'preset',
     'accent',
@@ -692,6 +700,7 @@ export function parseSettings(input: unknown): Parsed<StoreSettings> {
       freeFromCents: cents(shipping.freeFromCents, 'shipping.freeFromCents', true),
     },
     inventory: { lowStockThreshold: lowStock },
+    notifications: { newOrders: flag(notifications.newOrders, 'notifications.newOrders') },
     theme: themeValue,
   };
 

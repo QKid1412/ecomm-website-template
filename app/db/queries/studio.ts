@@ -496,6 +496,8 @@ export async function withSubjects<
       subject = { label: 'a message', href: '/admin/messages' };
     } else if (event.entityType === 'settings') {
       subject = { label: 'store settings', href: '/admin/settings' };
+    } else if (event.entityType === 'media') {
+      subject = { label: 'the media library', href: '/admin/media' };
     }
     return { ...event, subject };
   });

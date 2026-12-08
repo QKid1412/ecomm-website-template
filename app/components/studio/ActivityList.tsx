@@ -44,6 +44,8 @@ const ACTIONS: Record<string, string> = {
   'discount.create': 'created a discount',
   'discount.update': 'edited a discount',
   'settings.update': 'changed the store settings',
+  'media.delete': 'deleted an unused image',
+  'media.sweep': 'removed unused images',
 };
 
 /** Who did it: an administrator, or Stripe (refunds made in its dashboard). */

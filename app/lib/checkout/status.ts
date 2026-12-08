@@ -10,6 +10,7 @@ import {
   STRIPE_ACTOR,
   type OrderActor,
 } from '@/app/db/queries/orders';
+import { getSettings } from '@/app/db/queries/settings';
 import { HttpError } from '@/app/lib/api';
 import { sendEmail } from '@/app/lib/email';
 import { NEXT_STATUSES, type OrderStatus } from '@/app/lib/order-status';
@@ -19,7 +20,7 @@ import { refreshShop } from '@/app/lib/studio/refresh';
 import { refundInFull, stripe } from '@/app/lib/stripe-server';
 import type { Tracking } from '@/app/lib/tracking';
 
-import { composeOrderEmail, type OrderEmailKind } from './order-email';
+import { composeOrderEmail, composeOwnerOrderEmail, type OrderEmailKind } from './order-email';
 
 /**
  * An administrator's status change, recorded with who made it (and why, when given). Shipping
@@ -152,6 +153,20 @@ export function notifyCustomer(orderId: string, kind: OrderEmailKind, tracking?:
       }
     } catch (error) {
       console.error(`Order email (${kind}) for ${orderId} failed`, error);
+    }
+  });
+}
+
+/** Emails the store's contact address about a paid order, when Settings asks for it. */
+export function notifyOwner(orderId: string) {
+  after(async () => {
+    try {
+      const { contactEmail, notifications } = await getSettings();
+      if (!contactEmail || !notifications.newOrders) return;
+      const order = await getOrder(orderId);
+      if (order) await sendEmail({ to: contactEmail, ...composeOwnerOrderEmail(order) });
+    } catch (error) {
+      console.error(`New-order email for ${orderId} failed`, error);
     }
   });
 }

@@ -192,9 +192,16 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
               </a>
             ) : null}
             {to.phone ? <p className="text-body-sm">{to.phone}</p> : null}
-            <p className="mt-2 text-caption text-muted-foreground">
-              {order.userId ? 'Has an account' : 'Account deleted'}
-            </p>
+            {order.userId ? (
+              <Link
+                href={`/admin/customers/${order.userId}`}
+                className="mt-2 block text-caption link-underline"
+              >
+                Customer’s account and orders
+              </Link>
+            ) : (
+              <p className="mt-2 text-caption text-muted-foreground">Account deleted</p>
+            )}
           </Panel>
 
           <Panel title="Ship to">

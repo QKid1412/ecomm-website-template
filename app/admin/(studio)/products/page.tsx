@@ -2,6 +2,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 
 import { ColumnHeader, Pagination, SortHeader } from '@/app/components/studio/ListControls';
+import { ProductCsv } from '@/app/components/studio/ProductCsv';
 import { ProductStatusBadge, StudioHeader } from '@/app/components/studio/StudioHeader';
 import { Button } from '@/app/components/ui/button';
 import {
@@ -92,9 +93,12 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
         description={pluralize(total, 'product')}
         breadcrumbs={[{ label: 'Studio', href: '/admin' }, { label: 'Products' }]}
         actions={
-          <Button asChild>
-            <Link href="/admin/products/new">New product</Link>
-          </Button>
+          <>
+            <ProductCsv />
+            <Button asChild>
+              <Link href="/admin/products/new">New product</Link>
+            </Button>
+          </>
         }
       />
 

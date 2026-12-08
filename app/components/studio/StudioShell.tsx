@@ -7,6 +7,7 @@ import {
   Boxes,
   ExternalLink,
   FolderTree,
+  Image as ImageIcon,
   LayoutGrid,
   Mail,
   Menu,
@@ -14,6 +15,7 @@ import {
   Settings,
   ShoppingBag,
   Tag,
+  Users,
   X,
 } from 'lucide-react';
 
@@ -27,8 +29,10 @@ const NAV = [
   { href: '/admin/inventory', label: 'Inventory', icon: Boxes },
   { href: '/admin/categories', label: 'Collections', icon: FolderTree },
   { href: '/admin/orders', label: 'Orders', icon: ShoppingBag },
+  { href: '/admin/customers', label: 'Customers', icon: Users },
   { href: '/admin/discounts', label: 'Discounts', icon: Tag },
   { href: '/admin/messages', label: 'Messages', icon: Mail },
+  { href: '/admin/media', label: 'Media', icon: ImageIcon },
   { href: '/admin/settings', label: 'Settings', icon: Settings },
 ];
 

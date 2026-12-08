@@ -56,6 +56,12 @@ are decoded and re-encoded to WebP (dropping metadata and anything that is not a
 stored under random names in a private bucket. The settings preview uses Next.js draft mode,
 which only an administrator can switch on; visitors never see unsaved settings, and prices,
 shipping and emails always use the published settings.
+The product CSV import is sent as `text/csv`, a type a cross-site form cannot send; it is
+limited in size and rows, every product is built into the editor's own request and checked by
+the same validator, and nothing is written unless every row is valid. Exported cells that a
+spreadsheet would run as a formula are prefixed with `'`. Stored images are deleted from the
+media library only when nothing — product, collection, settings or an unsaved preview — uses
+them. HTML emails are made from the plain text with every value escaped.
 
 **Headers.** HSTS, a Content Security Policy, `X-Frame-Options`, `nosniff` and a referrer
 policy that sends only the origin to other sites are set in `middleware.ts`. Links in
