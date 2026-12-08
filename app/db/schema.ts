@@ -107,6 +107,9 @@ export const categories = pgTable('categories', {
   slug: text('slug').notNull().unique(),
   description: text('description'),
   image: text('image'),
+  /** Search-engine title and description; empty uses the name and description. */
+  seoTitle: text('seo_title'),
+  seoDescription: text('seo_description'),
   /** Storefront order: ascending, then name. */
   sortOrder: integer('sort_order').notNull().default(0),
   createdAt: createdAt(),
@@ -360,6 +363,8 @@ export const storeSettings = pgTable(
   {
     id: integer('id').primaryKey().default(1),
     settings: jsonb('settings').$type<Record<string, unknown>>().notNull(),
+    /** Unsaved changes being previewed in the studio; only an administrator's preview reads it. */
+    draft: jsonb('draft').$type<Record<string, unknown>>(),
     updatedAt: updatedAt(),
   },
   (t) => ({ single: check('store_settings_single_row', sql`${t.id} = 1`) })

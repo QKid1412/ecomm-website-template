@@ -50,9 +50,12 @@ refused and lengths are bounded. Checkout bodies are read field by field and eve
 decides money is recomputed on the server, so extra fields there have no effect. The database
 enforces the rules that matter most: stock never below zero, valid order statuses, and bag
 quantities from 1 to 99.
-Store settings are validated as a whole document. Uploaded images are decoded and re-encoded to
-WebP (dropping metadata and anything that is not an image) and stored under random names in a
-private bucket.
+Store settings are validated as a whole document: their images must be ones the studio uploaded
+(or files in `/public`), and their links paths on the site or `https://` addresses. Uploaded images
+are decoded and re-encoded to WebP (dropping metadata and anything that is not an image) and
+stored under random names in a private bucket. The settings preview uses Next.js draft mode,
+which only an administrator can switch on; visitors never see unsaved settings, and prices,
+shipping and emails always use the published settings.
 
 **Headers.** HSTS, a Content Security Policy, `X-Frame-Options`, `nosniff` and a referrer
 policy that sends only the origin to other sites are set in `middleware.ts`. Links in

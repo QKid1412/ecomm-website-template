@@ -26,6 +26,22 @@ const optionValues = (product: Product, index: number) => [
   ),
 ];
 
+const optionOf = (variant: Product['variants'][number], index: number) =>
+  index === 0 ? variant.option1 : variant.option2;
+
+/**
+ * Whether choosing `value` for option `index` leads to anything in stock: with the other choice
+ * kept where that combination exists, otherwise with any.
+ */
+function valueInStock(product: Product, chosen: (string | null)[], index: number, value: string) {
+  const withValue = product.variants.filter((variant) => optionOf(variant, index) === value);
+  const other = 1 - index;
+  const matching = withValue.filter(
+    (variant) => chosen[other] === null || optionOf(variant, other) === chosen[other]
+  );
+  return (matching.length > 0 ? matching : withValue).some((variant) => variant.stock > 0);
+}
+
 export function ProductPurchase({ product }: { product: Product }) {
   const addToCart = useStore((state) => state.addToCart);
   const openCart = useUIStore((state) => state.openCart);
@@ -127,22 +143,28 @@ export function ProductPurchase({ product }: { product: Product }) {
               ) : null}
             </legend>
             <div className="mt-3 flex flex-wrap gap-2">
-              {optionValues(product, index).map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={chosen[index] === value}
-                  onClick={() => choose(index, value)}
-                  className={cn(
-                    'min-w-[3rem] border px-4 py-2 text-body-sm transition-colors duration-base',
-                    chosen[index] === value
-                      ? 'border-foreground bg-foreground text-background'
-                      : 'border-border hover:border-foreground'
-                  )}
-                >
-                  {value}
-                </button>
-              ))}
+              {optionValues(product, index).map((value) => {
+                const available = valueInStock(product, chosen, index, value);
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={chosen[index] === value}
+                    aria-label={available ? undefined : `${value}, sold out`}
+                    onClick={() => choose(index, value)}
+                    className={cn(
+                      'min-h-11 min-w-[3rem] rounded-md border px-4 py-2 text-body-sm transition-colors duration-base',
+                      chosen[index] === value
+                        ? 'border-foreground bg-foreground text-background'
+                        : 'border-border hover:border-foreground',
+                      available ? null : 'line-through decoration-1',
+                      !available && chosen[index] !== value ? 'text-muted-foreground' : null
+                    )}
+                  >
+                    {value}
+                  </button>
+                );
+              })}
             </div>
           </fieldset>
         ))}

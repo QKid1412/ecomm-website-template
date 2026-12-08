@@ -220,7 +220,7 @@ export function SearchOverlay() {
               <p className="mt-3 text-body text-muted-foreground">
                 {loadFailed
                   ? 'Please try again in a moment, or browse the full shop.'
-                  : 'Try a material, a collection name, or browse everything we make.'}
+                  : 'Try another word, a collection name, or browse everything in the shop.'}
               </p>
               <Link
                 href="/shop"
@@ -273,6 +273,16 @@ export function SearchOverlay() {
                   </li>
                 ))}
               </ul>
+              <Link
+                href={`/shop?q=${encodeURIComponent(query.trim())}`}
+                onClick={() => {
+                  rememberQuery(query);
+                  handleClose();
+                }}
+                className="link-underline mt-6 inline-block text-nav font-medium uppercase"
+              >
+                See all results
+              </Link>
             </>
           )}
         </div>

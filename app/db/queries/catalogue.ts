@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, ne, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, inArray, ne, type SQL } from 'drizzle-orm';
 import { unstable_cache } from 'next/cache';
 
 import { db } from '@/app/db';
@@ -29,6 +29,8 @@ const toCategory = (row: CategoryRow): Category => ({
   slug: row.slug,
   description: row.description ?? '',
   image: row.image ?? '',
+  seo_title: row.seoTitle,
+  seo_description: row.seoDescription,
 });
 
 /** Adds each product's category, variants, images and tags in four queries, whatever the count. */
@@ -96,6 +98,7 @@ async function hydrate(rows: ProductRow[]): Promise<Product[]> {
         .map((image) => ({
           id: image.id,
           image_url: image.imageUrl,
+          alt_text: image.altText,
           is_primary: image.isPrimary ?? false,
           display_order: image.displayOrder,
         })),
@@ -115,10 +118,22 @@ async function findProducts(where?: SQL, limit?: number, order = asc(products.na
   return hydrate(limit ? await query.limit(limit) : await query);
 }
 
+/**
+ * Collections a visitor can browse: those with at least one active product, in the studio's order.
+ * An empty collection stays reachable by its link but is not listed anywhere.
+ */
 export async function getCategories(): Promise<Category[]> {
   const rows = await db
     .select()
     .from(categories)
+    .where(
+      exists(
+        db
+          .select({ id: products.id })
+          .from(products)
+          .where(and(eq(products.categoryId, categories.id), ACTIVE))
+      )
+    )
     .orderBy(asc(categories.sortOrder), asc(categories.name));
   return rows.map(toCategory);
 }
@@ -128,9 +143,9 @@ export async function getCategoryBySlug(slug: string): Promise<Category | null> 
   return row ? toCategory(row) : null;
 }
 
-/** Active products, for listings. */
+/** Active products, for listings: by name, or newest first. */
 export function getProducts(
-  options: { categoryId?: string; limit?: number; excludeId?: string } = {}
+  options: { categoryId?: string; limit?: number; excludeId?: string; newest?: boolean } = {}
 ) {
   return findProducts(
     and(
@@ -138,7 +153,8 @@ export function getProducts(
       options.categoryId ? eq(products.categoryId, options.categoryId) : undefined,
       options.excludeId ? ne(products.id, options.excludeId) : undefined
     ),
-    options.limit
+    options.limit,
+    options.newest ? desc(products.createdAt) : undefined
   );
 }
 
@@ -172,6 +188,14 @@ export async function purchasableVariants(variantIds: string[]) {
 /** Any status: saved bags, wishlists and order history still need to show archived products. */
 export function getProductsByIds(ids: string[]) {
   return ids.length ? findProducts(inArray(products.id, ids)) : Promise.resolve([]);
+}
+
+/** Active products among `ids`, in the order given (a hand-picked shelf). */
+export async function getActiveProductsInOrder(ids: string[]): Promise<Product[]> {
+  if (ids.length === 0) return [];
+  const found = await findProducts(and(ACTIVE, inArray(products.id, ids)));
+  const byId = new Map(found.map((product) => [product.id, product]));
+  return ids.map((id) => byId.get(id)).filter((product): product is Product => !!product);
 }
 
 /** Falls back to the newest products so the shelf is never empty. */

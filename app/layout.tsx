@@ -6,9 +6,10 @@ import ClientLayout from './components/ClientLayout';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SettingsProvider } from './components/SettingsProvider';
 import { AuthProvider } from './context/AuthContext';
-import { getSettings } from './db/queries/settings';
+import { PreviewBar } from './components/layout/PreviewBar';
+import { getStorefrontSettings, isPreviewing } from './db/queries/settings';
 import { siteUrl } from './lib/site';
-import { THEMES, themeVariables } from './lib/themes';
+import { themeTokens, themeVariables } from './lib/themes';
 import './globals.css';
 
 /* The fonts a theme can choose from (app/lib/themes.ts → FONTS). */
@@ -32,32 +33,43 @@ const inter = Inter({
 });
 
 export async function generateMetadata(): Promise<Metadata> {
-  const settings = await getSettings();
+  const settings = await getStorefrontSettings();
   const title = settings.seo.title || [settings.name, settings.tagline].filter(Boolean).join(' — ');
   const description = settings.seo.description || settings.tagline;
+  const images = settings.brand.shareImage ? [{ url: settings.brand.shareImage }] : undefined;
   return {
     metadataBase: new URL(siteUrl()),
     title: { default: title, template: `%s — ${settings.name}` },
     description,
     applicationName: settings.name,
-    openGraph: { type: 'website', siteName: settings.name, title, description, url: siteUrl() },
-    twitter: { card: 'summary_large_image', title, description },
+    openGraph: {
+      type: 'website',
+      siteName: settings.name,
+      title,
+      description,
+      url: siteUrl(),
+      images,
+    },
+    twitter: { card: 'summary_large_image', title, description, images },
     robots: { index: true, follow: true },
+    ...(settings.brand.favicon
+      ? { icons: { icon: settings.brand.favicon, apple: settings.brand.favicon } }
+      : {}),
   };
 }
 
 export async function generateViewport(): Promise<Viewport> {
-  const preset = THEMES[(await getSettings()).theme.preset];
+  const { tokens, dark } = themeTokens((await getStorefrontSettings()).theme);
   return {
-    themeColor: `hsl(${preset.tokens.background})`,
-    colorScheme: preset.dark ? 'dark' : 'light',
+    themeColor: `hsl(${tokens.background})`,
+    colorScheme: dark ? 'dark' : 'light',
     width: 'device-width',
     initialScale: 1,
   };
 }
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const settings = await getSettings();
+  const [settings, previewing] = await Promise.all([getStorefrontSettings(), isPreviewing()]);
   return (
     <html
       lang="en"
@@ -67,6 +79,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       style={themeVariables(settings.theme) as React.CSSProperties}
     >
       <body>
+        {previewing ? <PreviewBar /> : null}
         <ErrorBoundary>
           <SettingsProvider settings={settings}>
             <AuthProvider>

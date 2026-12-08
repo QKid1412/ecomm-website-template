@@ -20,7 +20,7 @@ export default async function CollectionsPage() {
     <>
       <PageHeader
         eyebrow="Collections"
-        title="Grouped by how they are made"
+        title="Shop by collection"
         description="Browse products by collection."
         breadcrumbs={[{ label: 'Home', href: '/' }, { label: 'Collections' }]}
       />

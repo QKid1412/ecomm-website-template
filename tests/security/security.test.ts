@@ -1659,10 +1659,14 @@ describe('studio access', () => {
     const visitor = await anon.page('/no-such-page');
     assert.equal(visitor.status, 404);
     assert.doesNotMatch(await visitor.text(), /The studio is for/);
-    // The path header the 404 relies on is always set by the middleware, never taken from the browser.
+    // A signed-in customer elsewhere in the shop gets the storefront 404, whatever headers they send.
     const forged = await B.client.page('/no-such-page', { 'x-store-path': '/admin' });
     assert.equal(forged.status, 404);
     assert.doesNotMatch(await forged.text(), /The studio is for/);
+    // An administrator following a stale studio link gets a plain 404, not the refusal.
+    const stale = await ADMIN.client.page(`/admin/orders/${randomUUID()}`);
+    assert.equal(stale.status, 404);
+    assert.doesNotMatch(await stale.text(), /The studio is for/);
   });
 
   it('contact messages: only administrators read or mark them, each change logged once', async () => {
@@ -2309,7 +2313,17 @@ describe('studio collections', () => {
     const shop = (await anon.json('GET', '/api/catalogue')).data!.categories.map(
       (c: { id: string }) => c.id
     );
-    assert.deepEqual(shop, reversed, 'the shop uses the studio order');
+    // The shop lists only collections with something on sale, in the studio's order.
+    const onSale = new Set(
+      (
+        await sql`select distinct category_id from products where status = 'active' and category_id is not null`
+      ).map((r) => r.category_id as string)
+    );
+    assert.deepEqual(
+      shop,
+      reversed.filter((id) => onSale.has(id)),
+      'the shop uses the studio order and skips empty collections'
+    );
     await studioAdmin.client.json('PUT', '/api/admin/categories', { order: original });
   });
 
@@ -2423,6 +2437,87 @@ describe('store settings', () => {
     const [event] =
       await sql`select changes from admin_events where action = 'settings.update' and actor_id = ${studioAdmin.id} order by created_at desc limit 1`;
     assert.deepEqual(event.changes.sections, ['name']);
+  });
+
+  it('accepts only uploaded store images and safe links in the settings', async () => {
+    const base = await current();
+    const response = await studioAdmin.client.json('PUT', '/api/admin/settings', {
+      ...base,
+      brand: { ...base.brand, logo: 'https://evil.example/logo.png' },
+      hero: { ...base.hero, primaryHref: 'javascript:alert(1)' },
+      social: { ...base.social, instagram: '//evil.example' },
+    });
+    assert.equal(response.status, 400);
+    for (const field of ['brand.logo', 'hero.primaryHref', 'social.instagram']) {
+      assert.ok(response.data!.fields[field], field);
+    }
+  });
+
+  it('stores settings images for administrators only, and only real images', async () => {
+    const form = () => imageForm(png(400, 120), 'logo.png', 'image/png');
+    assert.equal((await upload(anon, '/api/admin/media', form())).status, 401);
+    assert.equal((await upload(B.client, '/api/admin/media', form())).status, 403);
+    const text = imageForm(Buffer.from('<script>alert(1)</script>'), 'logo.png', 'image/png');
+    assert.equal((await upload(studioAdmin.client, '/api/admin/media', text)).status, 400);
+    const stored = await upload(studioAdmin.client, '/api/admin/media', form());
+    if (stored.status === 503) return; // no image storage configured for this run
+    assert.equal(stored.status, 201);
+    assert.match(
+      stored.data.image.url,
+      /^\/media\/[a-z]+\/store\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.webp$/
+    );
+    const file = await fetch(media(stored.data.image.url));
+    assert.equal(file.status, 200);
+    assert.equal(file.headers.get('content-type'), 'image/webp');
+  });
+
+  it('previews a draft only in the browser of the administrator who opened it', async () => {
+    const base = await current();
+    const draftName = `Draft Shop ${RUN}`;
+    const draft = { ...base, name: draftName };
+    assert.equal((await anon.json('PUT', '/api/admin/settings/draft', draft)).status, 401);
+    assert.equal((await B.client.json('PUT', '/api/admin/settings/draft', draft)).status, 403);
+    const stored = await studioAdmin.client.json('PUT', '/api/admin/settings/draft', draft);
+    assert.equal(stored.status, 200, JSON.stringify(stored.data));
+    const [row] =
+      await sql`select settings->>'name' as name, draft->>'name' as draft from store_settings where id = 1`;
+    assert.equal(row.draft, draftName);
+    assert.notEqual(row.name, draftName, 'the published settings are untouched');
+
+    // A customer cannot switch preview on: no draft-mode cookie, and the shop stays published.
+    const customer = B.client.clone();
+    const refused = await customer.page('/api/admin/preview?path=/about');
+    assert.equal(refused.status, 403);
+    assert.ok(!customer.jar.has('__prerender_bypass'));
+    const visitorHtml = await (await fetch(`${BASE}/about`, { cache: 'no-store' })).text();
+    assert.ok(!visitorHtml.includes(draftName), 'visitors never see the draft');
+
+    // The administrator's browser does, with a banner, until it leaves preview.
+    const admin = studioAdmin.client.clone();
+    const opened = await admin.page('/api/admin/preview?path=/about');
+    assert.equal(opened.status, 303);
+    assert.equal(opened.headers.get('location'), '/about');
+    assert.ok(admin.jar.has('__prerender_bypass'), 'draft mode switched on');
+    const previewHtml = await (await admin.page('/about')).text();
+    assert.ok(previewHtml.includes(draftName), 'the draft is shown');
+    assert.ok(previewHtml.includes('Leave preview'));
+
+    // Only paths on this site are opened.
+    for (const path of ['//evil.example', 'https://evil.example', '/\\evil.example']) {
+      const response = await admin.page(`/api/admin/preview?path=${encodeURIComponent(path)}`);
+      assert.equal(response.headers.get('location'), '/', path);
+    }
+
+    const left = await admin.page('/api/admin/preview?exit=1');
+    assert.equal(left.status, 303);
+    assert.ok(!admin.jar.has('__prerender_bypass'), 'draft mode switched off');
+    const afterHtml = await (await admin.page('/about')).text();
+    assert.ok(!afterHtml.includes(draftName));
+
+    // Saving publishes and clears the draft.
+    await studioAdmin.client.json('PUT', '/api/admin/settings', base);
+    const [cleared] = await sql`select draft from store_settings where id = 1`;
+    assert.equal(cleared.draft, null);
   });
 });
 

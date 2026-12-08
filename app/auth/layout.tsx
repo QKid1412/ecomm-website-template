@@ -1,11 +1,11 @@
 import { Suspense } from 'react';
 
-import { getSettings } from '@/app/db/queries/settings';
+import { getStorefrontSettings } from '@/app/db/queries/settings';
 import { Skeleton } from '@/app/components/ui/states';
 
 /** Shared frame for sign-in, password reset and email confirmation. */
 export default async function AuthLayout({ children }: { children: React.ReactNode }) {
-  const settings = await getSettings();
+  const settings = await getStorefrontSettings();
   return (
     <div className="grid min-h-[calc(100svh-var(--header-h))] lg:grid-cols-2">
       {/* Wide screens only: on mobile the form should own the view. */}

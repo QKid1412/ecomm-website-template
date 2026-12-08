@@ -17,7 +17,10 @@ export type Prepared =
   | { ok: true; body: Buffer; width: number; height: number }
   | { ok: false; error: string };
 
-export async function prepareImage(input: Buffer): Promise<Prepared> {
+export async function prepareImage(
+  input: Buffer,
+  { minDimension = MIN_DIMENSION }: { minDimension?: number } = {}
+): Promise<Prepared> {
   if (input.length === 0) return { ok: false, error: 'The file is empty' };
   if (input.length > MAX_UPLOAD_BYTES) return { ok: false, error: 'Images can be at most 4 MB' };
 
@@ -33,10 +36,10 @@ export async function prepareImage(input: Buffer): Promise<Prepared> {
   }
   if ((metadata.pages ?? 1) > 1) return { ok: false, error: 'Animated images are not supported' };
   const { width = 0, height = 0 } = metadata;
-  if (width < MIN_DIMENSION || height < MIN_DIMENSION) {
+  if (width < minDimension || height < minDimension) {
     return {
       ok: false,
-      error: `Images must be at least ${MIN_DIMENSION} × ${MIN_DIMENSION} pixels`,
+      error: `Images must be at least ${minDimension} × ${minDimension} pixels`,
     };
   }
   if (width > MAX_DIMENSION || height > MAX_DIMENSION) {

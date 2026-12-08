@@ -21,10 +21,14 @@ import {
  * this shape are ever deleted: never the repository's /public images.
  */
 
-export type ImageRole = 'products' | 'categories';
+/** products and categories: owned by that row; store: the store's own images (Settings). */
+export type ImageRole = 'products' | 'categories' | 'store';
+
+/** The owner segment of the store's own images. */
+export const STORE_OWNER_ID = '00000000-0000-4000-8000-000000000001';
 
 const ENVIRONMENT = process.env.VERCEL_ENV ?? 'development';
-const KEY = /^[a-z]+\/(products|categories)\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.webp$/;
+const KEY = /^[a-z]+\/(products|categories|store)\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.webp$/;
 export const MEDIA_PREFIX = '/media/';
 
 const r2 = () => {

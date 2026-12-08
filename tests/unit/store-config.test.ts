@@ -10,9 +10,26 @@ import {
   UNUSABLE,
   type DiscountRule,
 } from '../../app/lib/checkout/discounts';
-import { DEFAULT_SETTINGS, parseSettings, withDefaults } from '../../app/lib/settings';
+import {
+  DEFAULT_SETTINGS,
+  enabledSections,
+  HOME_SECTION_TYPES,
+  isLinkTarget,
+  isSettingsImage,
+  parseSettings,
+  policyPages,
+  withDefaults,
+} from '../../app/lib/settings';
 import { parseDiscountInput } from '../../app/lib/studio/discount-input';
-import { hexToHsl, THEME_IDS, THEMES, themeVariables } from '../../app/lib/themes';
+import {
+  contrastRatio,
+  hexToHsl,
+  hslToHex,
+  THEME_IDS,
+  THEMES,
+  themeTokens,
+  themeVariables,
+} from '../../app/lib/themes';
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
@@ -104,7 +121,160 @@ describe('store settings', () => {
   });
 });
 
+describe('home page and brand settings', () => {
+  it('needs every home-page section exactly once, and keeps a stored order', () => {
+    const missing = clone(DEFAULT_SETTINGS);
+    missing.home.sections = missing.home.sections.slice(1);
+    const parsed = parseSettings(missing);
+    assert.equal(parsed.ok, false);
+    if (!parsed.ok) assert.ok(parsed.errors['home.sections']);
+
+    const doubled = clone(DEFAULT_SETTINGS);
+    doubled.home.sections[1] = { ...doubled.home.sections[0] };
+    assert.equal(parseSettings(doubled).ok, false);
+
+    // An older document keeps its order; sections added since are appended, hidden.
+    const older = clone(DEFAULT_SETTINGS) as unknown as Record<string, any>;
+    older.home.sections = [
+      { type: 'promises', enabled: true },
+      { type: 'hero', enabled: true },
+      { type: 'gone', enabled: true },
+    ];
+    const merged = withDefaults(older);
+    assert.deepEqual(merged.home.sections.slice(0, 2), [
+      { type: 'promises', enabled: true },
+      { type: 'hero', enabled: true },
+    ]);
+    assert.equal(merged.home.sections.length, HOME_SECTION_TYPES.length);
+    assert.ok(merged.home.sections.slice(2).every((section) => !section.enabled));
+    assert.deepEqual(enabledSections(merged), ['promises', 'hero']);
+  });
+
+  it('takes only uploaded store images or files in /public', () => {
+    for (const good of [
+      '/media/development/store/00000000-0000-4000-8000-000000000001/3c1f0a52-0000-4000-8000-000000000001.webp',
+      '/images/logo.png',
+    ]) {
+      assert.ok(isSettingsImage(good), good);
+    }
+    for (const bad of [
+      'https://example.com/logo.png',
+      'javascript:alert(1)',
+      '//evil.example/logo.png',
+      '/images/../secrets.png',
+      '/media/development/products/00000000-0000-4000-8000-000000000001/3c1f0a52-0000-4000-8000-000000000001.webp',
+      '/logo.php',
+    ]) {
+      assert.equal(isSettingsImage(bad), false, bad);
+    }
+    const input = clone(DEFAULT_SETTINGS) as unknown as Record<string, any>;
+    input.brand.logo = 'https://example.com/logo.png';
+    const parsed = parseSettings(input);
+    assert.equal(parsed.ok, false);
+    if (!parsed.ok) assert.ok(parsed.errors['brand.logo']);
+  });
+
+  it('takes links to this site or https addresses, never scripts or other schemes', () => {
+    for (const good of ['/shop', '/collections/new?sort=newest', 'https://example.com/page']) {
+      assert.ok(isLinkTarget(good), good);
+    }
+    for (const bad of [
+      'javascript:alert(1)',
+      '//evil.example',
+      '/\\evil.example',
+      'http://example.com',
+      'mailto:a@b.co',
+      'https://user:pass@example.com',
+      'shop',
+    ]) {
+      assert.equal(isLinkTarget(bad), false, bad);
+    }
+    const input = clone(DEFAULT_SETTINGS);
+    input.hero.primaryHref = 'javascript:alert(1)';
+    input.social.instagram = 'http://instagram.com/store';
+    const parsed = parseSettings(input);
+    assert.equal(parsed.ok, false);
+    if (!parsed.ok) {
+      assert.ok(parsed.errors['hero.primaryHref']);
+      assert.ok(parsed.errors['social.instagram']);
+    }
+  });
+
+  it('limits chosen products and collections to valid ids, each once', () => {
+    const id = '3c1f0a52-0000-4000-8000-000000000001';
+    const input = clone(DEFAULT_SETTINGS);
+    input.home.featured.productIds = [id, id];
+    input.home.collections.categoryIds = ['not-an-id'];
+    const parsed = parseSettings(input);
+    assert.equal(parsed.ok, false);
+    if (!parsed.ok) {
+      assert.ok(parsed.errors['home.featured.productIds']);
+      assert.ok(parsed.errors['home.collections.categoryIds']);
+    }
+    input.home.featured.productIds = [id];
+    input.home.collections.categoryIds = [];
+    assert.ok(parseSettings(input).ok);
+  });
+
+  it('publishes only policy pages with text', () => {
+    const settings = clone(DEFAULT_SETTINGS);
+    assert.deepEqual(policyPages(settings), []);
+    settings.policies.privacy = 'We collect only what an order needs.';
+    assert.deepEqual(
+      policyPages(settings).map((page) => page.slug),
+      ['privacy']
+    );
+  });
+});
+
 describe('themes', () => {
+  it('derives readable surfaces and text from a light or dark background', () => {
+    for (const background of ['#fdf6ec', '#ffffff', '#101418', '#1d2b22']) {
+      const { tokens, dark } = themeTokens({ ...DEFAULT_SETTINGS.theme, background });
+      assert.equal(dark, background === '#101418' || background === '#1d2b22', background);
+      assert.ok(contrastRatio(tokens.foreground, tokens.background) >= 7, background);
+      assert.ok(contrastRatio(tokens['muted-foreground'], tokens['surface-muted']) >= 4.5);
+    }
+  });
+
+  it('refuses mid-toned backgrounds and buttons that vanish into the page', () => {
+    const grey = clone(DEFAULT_SETTINGS);
+    grey.theme.background = '#808080';
+    const parsed = parseSettings(grey);
+    assert.equal(parsed.ok, false);
+    if (!parsed.ok) assert.ok(parsed.errors['theme.background']);
+
+    const buttons = clone(DEFAULT_SETTINGS);
+    buttons.theme.primary = '#f7f1e8';
+    const second = parseSettings(buttons);
+    assert.equal(second.ok, false);
+    if (!second.ok) assert.ok(second.errors['theme.primary']);
+  });
+
+  it('sets the button colour, its text colour and the corners', () => {
+    const vars = themeVariables({ ...DEFAULT_SETTINGS.theme, primary: '#1d4ed8', radius: 'round' });
+    assert.equal(vars['--primary'], hexToHsl('#1d4ed8'));
+    assert.equal(vars['--primary-foreground'], '0 0% 100%');
+    assert.equal(vars['--radius'], '0.75rem');
+    const light = themeVariables({ ...DEFAULT_SETTINGS.theme, primary: '#fde68a' });
+    assert.equal(light['--primary-foreground'], '30 8% 8%');
+  });
+
+  it('converts HSL triplets back to hex for the colour pickers', () => {
+    assert.equal(hslToHex('0 0% 100%'), '#ffffff');
+    assert.equal(hslToHex('0 100% 50%'), '#ff0000');
+    assert.equal(hslToHex(hexToHsl('#000000')!), '#000000');
+  });
+
+  it('keeps every preset readable', () => {
+    for (const id of THEME_IDS) {
+      const { tokens } = THEMES[id];
+      assert.ok(contrastRatio(tokens.foreground, tokens.background) >= 7, id);
+      assert.ok(contrastRatio(tokens['primary-foreground'], tokens.primary) >= 4.5, id);
+      assert.ok(contrastRatio(tokens['muted-foreground'], tokens.background) >= 4.5, id);
+    }
+  });
+
   it('defines every token in every preset', () => {
     const tokens = Object.keys(THEMES.atelier.tokens).sort();
     for (const id of THEME_IDS) {
@@ -123,6 +293,9 @@ describe('themes', () => {
     const vars = themeVariables({
       preset: 'minimal',
       accent: '#ff0000',
+      primary: null,
+      background: null,
+      radius: 'theme',
       displayFont: 'neutral',
       bodyFont: 'neutral',
     });

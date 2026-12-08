@@ -1,172 +1,44 @@
 'use client';
 
 import { useState } from 'react';
+import Image from 'next/image';
 import { useRouter } from 'next/navigation';
-import { Minus, Plus } from 'lucide-react';
+import { Eye } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/app/components/ui/button';
 import { formatPrice } from '@/app/lib/format';
-import type { StoreSettings, TextItem } from '@/app/lib/settings';
+import { SOCIAL_NETWORKS, type SocialNetwork, type StoreSettings } from '@/app/lib/settings';
 import {
   FONTS,
+  hslToHex,
+  RADII,
   THEME_IDS,
   THEMES,
+  themeTokens,
   themeVariables,
   type FontId,
+  type RadiusId,
   type ThemeId,
 } from '@/app/lib/themes';
 import { call, fieldErrors, fromCents, json, toCents } from './api';
+import { type Errors, ColourField, ImageField, Section, Text, inputClass } from './settings/fields';
+import { type Choices, HomeSections } from './settings/HomeSections';
+import { PreviewDialog } from './settings/PreviewDialog';
 
-const inputClass =
-  'mt-1 block h-10 w-full rounded-md border border-input bg-background px-3 text-body-sm';
-const areaClass =
-  'mt-1 block w-full rounded-md border border-input bg-background px-3 py-2 text-body-sm';
+const NAV = [
+  ['store', 'Store'],
+  ['brand', 'Brand'],
+  ['theme', 'Theme'],
+  ['home', 'Home page'],
+  ['about', 'About'],
+  ['policies', 'Policies'],
+  ['shipping', 'Shipping'],
+  ['social', 'Social'],
+  ['seo', 'Search engines'],
+] as const;
 
-type Errors = Record<string, string>;
-
-function Text({
-  label,
-  path,
-  value,
-  onChange,
-  errors,
-  max,
-  hint,
-  rows,
-  type = 'text',
-}: {
-  label: string;
-  path: string;
-  value: string;
-  onChange: (value: string) => void;
-  errors: Errors;
-  max: number;
-  hint?: string;
-  rows?: number;
-  type?: string;
-}) {
-  const error = errors[path];
-  return (
-    <label className="block text-body-sm">
-      <span className="font-medium">{label}</span>
-      {rows ? (
-        <textarea
-          className={areaClass}
-          rows={rows}
-          value={value}
-          maxLength={max}
-          aria-invalid={error ? true : undefined}
-          onChange={(event) => onChange(event.target.value)}
-        />
-      ) : (
-        <input
-          className={inputClass}
-          type={type}
-          value={value}
-          maxLength={max}
-          aria-invalid={error ? true : undefined}
-          onChange={(event) => onChange(event.target.value)}
-        />
-      )}
-      {error ? (
-        <span className="text-caption text-destructive">{error}</span>
-      ) : hint ? (
-        <span className="text-caption text-muted-foreground">{hint}</span>
-      ) : null}
-    </label>
-  );
-}
-
-/** A short list of title + text pairs (highlights, steps, promises). */
-function Items({
-  label,
-  path,
-  items,
-  max,
-  onChange,
-  errors,
-}: {
-  label: string;
-  path: string;
-  items: TextItem[];
-  max: number;
-  onChange: (items: TextItem[]) => void;
-  errors: Errors;
-}) {
-  const update = (index: number, patch: Partial<TextItem>) =>
-    onChange(items.map((item, i) => (i === index ? { ...item, ...patch } : item)));
-  return (
-    <fieldset className="space-y-3">
-      <legend className="text-body-sm font-medium">
-        {label} <span className="font-normal text-muted-foreground">(up to {max})</span>
-      </legend>
-      {items.map((item, index) => (
-        <div key={index} className="grid gap-3 sm:grid-cols-[1fr_2fr_auto] sm:items-start">
-          <Text
-            label="Title"
-            path={`${path}.${index}.title`}
-            value={item.title}
-            max={60}
-            errors={errors}
-            onChange={(title) => update(index, { title })}
-          />
-          <Text
-            label="Text"
-            path={`${path}.${index}.text`}
-            value={item.text}
-            max={240}
-            errors={errors}
-            onChange={(text) => update(index, { text })}
-          />
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="sm:mt-6"
-            aria-label={`Remove ${item.title || 'item'}`}
-            onClick={() => onChange(items.filter((_, i) => i !== index))}
-          >
-            <Minus />
-          </Button>
-        </div>
-      ))}
-      {errors[path] ? <p className="text-caption text-destructive">{errors[path]}</p> : null}
-      {items.length < max ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => onChange([...items, { title: '', text: '' }])}
-        >
-          <Plus /> Add
-        </Button>
-      ) : null}
-    </fieldset>
-  );
-}
-
-function Section({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="rounded-md border border-border bg-background p-5">
-      <h2 className="font-serif text-h4">{title}</h2>
-      {description ? (
-        <p className="mt-1 max-w-measure text-body-sm text-muted-foreground">{description}</p>
-      ) : null}
-      <div className="mt-5 space-y-4">{children}</div>
-    </section>
-  );
-}
-
-/** A small rendering of the chosen theme, so a change can be judged before it is saved. */
+/** A small rendering of the chosen theme, so a change can be judged before it is previewed. */
 function ThemePreview({ settings }: { settings: StoreSettings }) {
   return (
     <div
@@ -179,14 +51,24 @@ function ThemePreview({ settings }: { settings: StoreSettings }) {
         </p>
       ) : null}
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
-        <span className="font-serif text-body uppercase tracking-[0.3em]">{settings.name}</span>
+        {settings.brand.logo ? (
+          <Image
+            src={settings.brand.logo}
+            alt={settings.name}
+            width={120}
+            height={40}
+            className="h-6 w-auto object-contain"
+          />
+        ) : (
+          <span className="font-serif text-body uppercase tracking-[0.3em]">{settings.name}</span>
+        )}
         <span className="text-caption text-muted-foreground">Shop · About</span>
       </div>
       <div className="space-y-3 px-4 py-6">
         <p className="eyebrow">{settings.hero.eyebrow}</p>
         <p className="font-serif text-h3 font-light">{settings.hero.title}</p>
         <div className="flex flex-wrap gap-2">
-          <span className="inline-flex h-9 items-center rounded-md bg-foreground px-4 text-caption uppercase text-background">
+          <span className="inline-flex h-9 items-center rounded-md bg-primary px-4 text-caption uppercase text-primary-foreground">
             {settings.hero.primaryCta}
           </span>
           <span className="inline-flex h-9 items-center rounded-md bg-gold px-4 text-caption uppercase text-gold-foreground">
@@ -207,7 +89,7 @@ function ThemePreview({ settings }: { settings: StoreSettings }) {
   );
 }
 
-export function SettingsEditor({ initial }: { initial: StoreSettings }) {
+export function SettingsEditor({ initial, choices }: { initial: StoreSettings; choices: Choices }) {
   const router = useRouter();
   const [settings, setSettings] = useState(initial);
   const [flatRate, setFlatRate] = useState(fromCents(initial.shipping.flatRateCents));
@@ -216,11 +98,15 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
   );
   const [lowStock, setLowStock] = useState(String(initial.inventory.lowStockThreshold));
   const [errors, setErrors] = useState<Errors>({});
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'save' | 'preview' | null>(null);
+  const [preview, setPreview] = useState({ open: false, version: 0 });
 
+  const update = (change: (current: StoreSettings) => StoreSettings) => setSettings(change);
   const set = <K extends keyof StoreSettings>(key: K, value: StoreSettings[K]) =>
     setSettings((current) => ({ ...current, [key]: value }));
-  const patch = <K extends 'seo' | 'hero' | 'story' | 'quote' | 'about' | 'policies' | 'theme'>(
+  const patch = <
+    K extends 'brand' | 'seo' | 'about' | 'policies' | 'theme' | 'social' | 'newsletter',
+  >(
     key: K,
     value: Partial<StoreSettings[K]>
   ) => setSettings((current) => ({ ...current, [key]: { ...current[key], ...value } }));
@@ -231,9 +117,8 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
       document.querySelector<HTMLElement>('form [aria-invalid="true"]')?.focus()
     );
 
-  const save = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
+  /** The whole document with the money and number fields read from their inputs, or local errors. */
+  const assemble = (): { body: StoreSettings } | { errors: Errors } => {
     const flatRateCents = toCents(flatRate);
     const freeFromCents = freeFrom.trim() === '' ? null : toCents(freeFrom);
     const local: Errors = {};
@@ -241,46 +126,97 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
     if (freeFrom.trim() !== '' && freeFromCents === null) {
       local['shipping.freeFromCents'] = 'An amount, or empty for never';
     }
-    const lowStockThreshold = /^d{1,4}$/.test(lowStock.trim()) ? Number(lowStock.trim()) : null;
+    const lowStockThreshold = /^\d{1,4}$/.test(lowStock.trim()) ? Number(lowStock.trim()) : null;
     if (lowStockThreshold === null || lowStockThreshold > 1000) {
       local['inventory.lowStockThreshold'] = 'A whole number from 0 to 1000';
     }
-    if (Object.keys(local).length) {
-      setErrors(local);
-      focusFirstError();
-      return;
-    }
-    setBusy(true);
-    setErrors({});
-    try {
-      const body: StoreSettings = {
+    if (Object.keys(local).length) return { errors: local };
+    return {
+      body: {
         ...settings,
         shipping: { flatRateCents: flatRateCents ?? 0, freeFromCents },
         inventory: { lowStockThreshold: lowStockThreshold ?? 0 },
-      };
-      await call('/api/admin/settings', json('PUT', body));
+      },
+    };
+  };
+
+  const fail = (error: unknown, action: string) => {
+    const fields = fieldErrors(error);
+    setErrors(fields);
+    focusFirstError();
+    toast.error(
+      Object.keys(fields).length > 1 || !fields._
+        ? 'Some fields need attention'
+        : (fields._ ?? `Could not ${action}`)
+    );
+  };
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    const assembled = assemble();
+    if ('errors' in assembled) {
+      setErrors(assembled.errors);
+      focusFirstError();
+      return;
+    }
+    setBusy('save');
+    setErrors({});
+    try {
+      await call('/api/admin/settings', json('PUT', assembled.body));
       toast.success('Settings saved');
       router.refresh();
     } catch (error) {
-      const fields = fieldErrors(error);
-      setErrors(fields);
-      focusFirstError();
-      toast.error(
-        Object.keys(fields).length > 1 || !fields._
-          ? 'Some fields need attention'
-          : (fields._ ?? 'Could not save')
-      );
+      fail(error, 'save');
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
 
-  const { hero, story, quote, about, policies, seo, theme } = settings;
+  const openPreview = async () => {
+    if (busy) return;
+    const assembled = assemble();
+    if ('errors' in assembled) {
+      setErrors(assembled.errors);
+      focusFirstError();
+      return;
+    }
+    setBusy('preview');
+    setErrors({});
+    try {
+      await call('/api/admin/settings/draft', json('PUT', assembled.body));
+      setPreview((current) => ({ open: true, version: current.version + 1 }));
+    } catch (error) {
+      fail(error, 'preview');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const { brand, about, policies, seo, theme } = settings;
+  const presetTokens = themeTokens({
+    ...theme,
+    accent: null,
+    primary: null,
+    background: null,
+  }).tokens;
 
   return (
-    <form onSubmit={save} className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+    <form
+      onSubmit={save}
+      className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]"
+    >
       <div className="space-y-6">
+        <nav aria-label="Settings sections" className="flex flex-wrap gap-x-4 gap-y-2 text-caption">
+          {NAV.map(([id, label]) => (
+            <a key={id} href={`#settings-${id}`} className="link-underline text-muted-foreground">
+              {label}
+            </a>
+          ))}
+        </nav>
+
         <Section
+          id="settings-store"
           title="Store"
           description="Your store's name and the lines that appear on every page."
         >
@@ -332,6 +268,43 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
         </Section>
 
         <Section
+          id="settings-brand"
+          title="Brand"
+          description="Images that carry your brand. Uploads are re-encoded and stored privately; each needs a save to take effect."
+        >
+          <div className="grid gap-6 sm:grid-cols-3">
+            <ImageField
+              label="Logo"
+              path="brand.logo"
+              value={brand.logo}
+              aspect="aspect-[3/1]"
+              errors={errors}
+              hint="Replaces the typeset name in the header and footer. A wide PNG or WebP with a transparent background works best."
+              onChange={(logo) => patch('brand', { logo })}
+            />
+            <ImageField
+              label="Browser icon"
+              path="brand.favicon"
+              value={brand.favicon}
+              aspect="aspect-square"
+              errors={errors}
+              hint="Square, at least 48 × 48 pixels"
+              onChange={(favicon) => patch('brand', { favicon })}
+            />
+            <ImageField
+              label="Share image"
+              path="brand.shareImage"
+              value={brand.shareImage}
+              aspect="aspect-[1200/630]"
+              errors={errors}
+              hint="Shown when a page is shared on social media; 1200 × 630 pixels is ideal"
+              onChange={(shareImage) => patch('brand', { shareImage })}
+            />
+          </div>
+        </Section>
+
+        <Section
+          id="settings-theme"
           title="Theme"
           description="Colours, corners and fonts for the whole shop. Product photographs are never tinted."
         >
@@ -352,15 +325,13 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
                   }`}
                 >
                   <span className="flex gap-1" aria-hidden="true">
-                    {(['background', 'foreground', 'surface-muted', 'gold'] as const).map(
-                      (token) => (
-                        <span
-                          key={token}
-                          className="h-6 w-6 rounded-full border border-border"
-                          style={{ background: `hsl(${preset.tokens[token]})` }}
-                        />
-                      )
-                    )}
+                    {(['background', 'primary', 'surface-muted', 'gold'] as const).map((token) => (
+                      <span
+                        key={token}
+                        className="h-6 w-6 rounded-full border border-border"
+                        style={{ background: `hsl(${preset.tokens[token]})` }}
+                      />
+                    ))}
                   </span>
                   <span className="mt-2 block text-body-sm font-medium">{preset.name}</span>
                   <span className="block text-caption text-muted-foreground">
@@ -371,31 +342,47 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
             })}
           </div>
           <div className="grid gap-4 sm:grid-cols-3">
+            <ColourField
+              label="Background"
+              path="theme.background"
+              value={theme.background}
+              fallback={hslToHex(presetTokens.background)}
+              errors={errors}
+              hint="Surfaces, borders and text follow from it"
+              onChange={(background) => patch('theme', { background })}
+            />
+            <ColourField
+              label="Buttons"
+              path="theme.primary"
+              value={theme.primary}
+              fallback={hslToHex(presetTokens.primary)}
+              errors={errors}
+              onChange={(primary) => patch('theme', { primary })}
+            />
+            <ColourField
+              label="Accent"
+              path="theme.accent"
+              value={theme.accent}
+              fallback={hslToHex(presetTokens.gold)}
+              errors={errors}
+              hint="Highlights, badges and low-stock notes"
+              onChange={(accent) => patch('theme', { accent })}
+            />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-3">
             <label className="block text-body-sm">
-              <span className="font-medium">Accent colour</span>
-              <span className="mt-1 flex items-center gap-2">
-                <input
-                  type="color"
-                  className="h-10 w-12 cursor-pointer rounded-md border border-input bg-background"
-                  value={theme.accent ?? '#9a7a4a'}
-                  onChange={(event) => patch('theme', { accent: event.target.value })}
-                  aria-label="Accent colour"
-                />
-                {theme.accent ? (
-                  <Button
-                    type="button"
-                    variant="link"
-                    onClick={() => patch('theme', { accent: null })}
-                  >
-                    Use the theme’s own
-                  </Button>
-                ) : (
-                  <span className="text-caption text-muted-foreground">Theme default</span>
-                )}
-              </span>
-              {errors['theme.accent'] ? (
-                <span className="text-caption text-destructive">{errors['theme.accent']}</span>
-              ) : null}
+              <span className="font-medium">Corners</span>
+              <select
+                className={inputClass}
+                value={theme.radius}
+                onChange={(event) => patch('theme', { radius: event.target.value as RadiusId })}
+              >
+                {(Object.keys(RADII) as RadiusId[]).map((radius) => (
+                  <option key={radius} value={radius}>
+                    {RADII[radius].name}
+                  </option>
+                ))}
+              </select>
             </label>
             {(['displayFont', 'bodyFont'] as const).map((key) => (
               <label key={key} className="block text-body-sm">
@@ -419,129 +406,14 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
         </Section>
 
         <Section
+          id="settings-home"
           title="Home page"
-          description="The opening section. Buttons lead to the shop and the about page."
+          description="The sections of the home page, top to bottom. Tick to show, use the arrows to reorder, and open one to edit it."
         >
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Text
-              label="Eyebrow"
-              path="hero.eyebrow"
-              value={hero.eyebrow}
-              max={60}
-              errors={errors}
-              onChange={(v) => patch('hero', { eyebrow: v })}
-            />
-            <Text
-              label="Headline"
-              path="hero.title"
-              value={hero.title}
-              max={120}
-              errors={errors}
-              onChange={(v) => patch('hero', { title: v })}
-            />
-          </div>
-          <Text
-            label="Introduction"
-            path="hero.subtitle"
-            value={hero.subtitle}
-            max={300}
-            rows={3}
-            errors={errors}
-            onChange={(v) => patch('hero', { subtitle: v })}
-          />
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Text
-              label="Shop button"
-              path="hero.primaryCta"
-              value={hero.primaryCta}
-              max={40}
-              errors={errors}
-              onChange={(v) => patch('hero', { primaryCta: v })}
-            />
-            <Text
-              label="About link"
-              path="hero.secondaryCta"
-              value={hero.secondaryCta}
-              max={40}
-              errors={errors}
-              hint="Empty hides it"
-              onChange={(v) => patch('hero', { secondaryCta: v })}
-            />
-          </div>
-          <Items
-            label="Highlights"
-            path="hero.highlights"
-            items={hero.highlights}
-            max={3}
-            errors={errors}
-            onChange={(items) => patch('hero', { highlights: items })}
-          />
+          <HomeSections settings={settings} update={update} errors={errors} choices={choices} />
         </Section>
 
-        <Section
-          title="How we work"
-          description="Numbered steps on the home and about pages. No steps hides the section."
-        >
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Text
-              label="Eyebrow"
-              path="story.eyebrow"
-              value={story.eyebrow}
-              max={60}
-              errors={errors}
-              onChange={(v) => patch('story', { eyebrow: v })}
-            />
-            <Text
-              label="Heading"
-              path="story.title"
-              value={story.title}
-              max={120}
-              errors={errors}
-              onChange={(v) => patch('story', { title: v })}
-            />
-          </div>
-          <Items
-            label="Steps"
-            path="story.steps"
-            items={story.steps}
-            max={4}
-            errors={errors}
-            onChange={(items) => patch('story', { steps: items })}
-          />
-        </Section>
-
-        <Section
-          title="Quote and promises"
-          description="A pull quote between product sections and up to three promises above the footer. Empty hides them."
-        >
-          <Text
-            label="Quote"
-            path="quote.text"
-            value={quote.text}
-            max={240}
-            rows={2}
-            errors={errors}
-            onChange={(v) => patch('quote', { text: v })}
-          />
-          <Text
-            label="Attribution"
-            path="quote.attribution"
-            value={quote.attribution}
-            max={80}
-            errors={errors}
-            onChange={(v) => patch('quote', { attribution: v })}
-          />
-          <Items
-            label="Promises"
-            path="promises"
-            items={settings.promises}
-            max={3}
-            errors={errors}
-            onChange={(items) => set('promises', items)}
-          />
-        </Section>
-
-        <Section title="About page">
+        <Section id="settings-about" title="About page">
           <Text
             label="Title"
             path="about.title"
@@ -572,10 +444,58 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
         </Section>
 
         <Section
-          title="Shipping and policies"
-          description="Shipping is charged on the order subtotal after any discount."
+          id="settings-policies"
+          title="Policies"
+          description="Short notes shown on product pages, and full policy pages linked from the footer. An empty page is not published."
         >
-          <div className="grid gap-4 sm:grid-cols-2">
+          <Text
+            label="Shipping and returns, in short"
+            path="policies.shipping"
+            value={policies.shipping}
+            max={1000}
+            rows={3}
+            errors={errors}
+            hint="On product pages and the contact page"
+            onChange={(v) => patch('policies', { shipping: v })}
+          />
+          <Text
+            label="Care"
+            path="policies.care"
+            value={policies.care}
+            max={1000}
+            rows={2}
+            errors={errors}
+            hint="On product pages; empty hides it"
+            onChange={(v) => patch('policies', { care: v })}
+          />
+          {(
+            [
+              ['shippingPage', 'Shipping page', '/policies/shipping'],
+              ['returns', 'Returns and refunds page', '/policies/returns'],
+              ['privacy', 'Privacy policy page', '/policies/privacy'],
+              ['terms', 'Terms of service page', '/policies/terms'],
+            ] as const
+          ).map(([key, label, path]) => (
+            <Text
+              key={key}
+              label={label}
+              path={`policies.${key}`}
+              value={policies[key]}
+              max={20000}
+              rows={5}
+              errors={errors}
+              hint={`At ${path}. Separate paragraphs with a blank line. Have legal texts checked for your country.`}
+              onChange={(v) => patch('policies', { [key]: v })}
+            />
+          ))}
+        </Section>
+
+        <Section
+          id="settings-shipping"
+          title="Shipping and stock"
+          description="Shipping is charged on the order subtotal after any discount. When stock runs low, product pages say how many are left."
+        >
+          <div className="grid gap-4 sm:grid-cols-3">
             <Text
               label="Flat shipping rate"
               path="shipping.flatRateCents"
@@ -594,34 +514,6 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
               hint="Order subtotal; empty for never"
               onChange={setFreeFrom}
             />
-          </div>
-          <Text
-            label="Shipping and returns"
-            path="policies.shipping"
-            value={policies.shipping}
-            max={1000}
-            rows={4}
-            errors={errors}
-            hint="On product pages and the contact page"
-            onChange={(v) => patch('policies', { shipping: v })}
-          />
-          <Text
-            label="Care"
-            path="policies.care"
-            value={policies.care}
-            max={1000}
-            rows={3}
-            errors={errors}
-            hint="On product pages; empty hides it"
-            onChange={(v) => patch('policies', { care: v })}
-          />
-        </Section>
-
-        <Section
-          title="Inventory"
-          description="When stock runs low, product pages say how many are left and the studio flags the variant."
-        >
-          <div className="grid gap-4 sm:grid-cols-2">
             <Text
               label="Low stock at"
               path="inventory.lowStockThreshold"
@@ -635,8 +527,31 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
         </Section>
 
         <Section
+          id="settings-social"
+          title="Social"
+          description="Profiles linked from the footer. Empty hides each."
+        >
+          <div className="grid gap-4 sm:grid-cols-2">
+            {(Object.keys(SOCIAL_NETWORKS) as SocialNetwork[]).map((network) => (
+              <Text
+                key={network}
+                label={SOCIAL_NETWORKS[network]}
+                path={`social.${network}`}
+                type="url"
+                value={settings.social[network]}
+                max={300}
+                placeholder="https://"
+                errors={errors}
+                onChange={(v) => patch('social', { [network]: v })}
+              />
+            ))}
+          </div>
+        </Section>
+
+        <Section
+          id="settings-seo"
           title="Search engines"
-          description="Empty fields use the store name, tagline and introduction."
+          description="Empty fields use the store name, tagline and introduction. Products and collections have their own fields in their editors."
         >
           <Text
             label="Title"
@@ -661,13 +576,30 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
       <aside className="space-y-4 lg:sticky lg:top-6 lg:self-start">
         <ThemePreview settings={settings} />
         {errors._ ? <p className="text-caption text-destructive">{errors._}</p> : null}
-        <Button type="submit" size="lg" full disabled={busy}>
-          {busy ? 'Saving…' : 'Save settings'}
+        <Button
+          type="button"
+          variant="outline"
+          size="lg"
+          full
+          disabled={busy !== null}
+          onClick={openPreview}
+        >
+          <Eye /> {busy === 'preview' ? 'Preparing…' : 'Preview on the store'}
+        </Button>
+        <Button type="submit" size="lg" full disabled={busy !== null}>
+          {busy === 'save' ? 'Saving…' : 'Save settings'}
         </Button>
         <p className="text-caption text-muted-foreground">
-          Changes go live for every visitor as soon as they are saved.
+          Preview shows your changes on the real store, to you only. Saving publishes them to every
+          visitor.
         </p>
       </aside>
+
+      <PreviewDialog
+        open={preview.open}
+        version={preview.version}
+        onClose={() => setPreview((current) => ({ ...current, open: false }))}
+      />
     </form>
   );
 }

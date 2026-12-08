@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { SlidersHorizontal, X } from 'lucide-react';
 
 import { pluralize } from '@/app/lib/format';
@@ -11,10 +11,14 @@ import { EmptyState } from '@/app/components/ui/states';
 import { Overlay, OverlayHeader } from '@/app/components/ui/overlay';
 import { Button } from '@/app/components/ui/button';
 
-type SortKey = 'featured' | 'price-asc' | 'price-desc' | 'name';
+type SortKey = 'featured' | 'newest' | 'price-asc' | 'price-desc' | 'name';
+
+/** Products shown per page; "Show more" adds another page. */
+const PAGE_SIZE = 24;
 
 const SORTS: Array<{ key: SortKey; label: string }> = [
   { key: 'featured', label: 'Featured' },
+  { key: 'newest', label: 'Newest' },
   { key: 'price-asc', label: 'Price, low to high' },
   { key: 'price-desc', label: 'Price, high to low' },
   { key: 'name', label: 'Alphabetical' },
@@ -33,15 +37,69 @@ interface ShopBrowserProps {
  * screen away from the product photography.
  */
 export function ShopBrowser({ products, categories, lockedCategoryId }: ShopBrowserProps) {
+  const [query, setQuery] = useState('');
   const [categoryIds, setCategoryIds] = useState<string[]>([]);
   const [inStockOnly, setInStockOnly] = useState(false);
   const [sort, setSort] = useState<SortKey>('featured');
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [pages, setPages] = useState(1);
+  const [readUrl, setReadUrl] = useState(false);
+
+  // The URL holds the search, filters, sort and page, so a result can be shared or returned to.
+  // Read after mount (the page itself is static), then kept in step without a navigation.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const slugs = (params.get('collection') ?? '').split(',').filter(Boolean);
+    setQuery(params.get('q') ?? '');
+    setInStockOnly(params.get('in_stock') === '1');
+    const sortParam = params.get('sort');
+    if (SORTS.some((option) => option.key === sortParam)) setSort(sortParam as SortKey);
+    const page = Number(params.get('page'));
+    if (Number.isInteger(page) && page > 1 && page <= 100) setPages(page);
+    if (!lockedCategoryId && slugs.length > 0) {
+      setCategoryIds(
+        categories.filter((category) => slugs.includes(category.slug)).map((c) => c.id)
+      );
+    }
+    setReadUrl(true);
+  }, [categories, lockedCategoryId]);
+
+  useEffect(() => {
+    if (!readUrl) return;
+    const params = new URLSearchParams(window.location.search);
+    const set = (key: string, value: string | null) =>
+      value ? params.set(key, value) : params.delete(key);
+    set('q', query.trim() || null);
+    set('in_stock', inStockOnly ? '1' : null);
+    set('sort', sort === 'featured' ? null : sort);
+    set('page', pages > 1 ? String(pages) : null);
+    set(
+      'collection',
+      categories
+        .filter((category) => categoryIds.includes(category.id))
+        .map((category) => category.slug)
+        .join(',') || null
+    );
+    const search = params.toString();
+    const next = `${window.location.pathname}${search ? `?${search}` : ''}`;
+    if (next !== `${window.location.pathname}${window.location.search}`) {
+      window.history.replaceState(window.history.state, '', next);
+    }
+  }, [readUrl, query, inStockOnly, sort, categoryIds, categories, pages]);
 
   const showCategoryFilter = !lockedCategoryId && categories.length > 1;
 
   const visible = useMemo(() => {
     let next = products;
+
+    const term = query.trim().toLowerCase();
+    if (term) {
+      next = next.filter((product) =>
+        [product.name, product.categories?.name, product.description]
+          .filter(Boolean)
+          .some((field) => String(field).toLowerCase().includes(term))
+      );
+    }
 
     if (categoryIds.length > 0) {
       next = next.filter((product) => categoryIds.includes(product.category_id ?? ''));
@@ -59,6 +117,9 @@ export function ShopBrowser({ products, categories, lockedCategoryId }: ShopBrow
       case 'price-desc':
         sorted.sort((a, b) => b.price - a.price);
         break;
+      case 'newest':
+        sorted.sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
+        break;
       case 'name':
         sorted.sort((a, b) => a.name.localeCompare(b.name));
         break;
@@ -66,17 +127,27 @@ export function ShopBrowser({ products, categories, lockedCategoryId }: ShopBrow
         sorted.sort((a, b) => Number(Boolean(b.is_featured)) - Number(Boolean(a.is_featured)));
     }
     return sorted;
-  }, [products, categoryIds, inStockOnly, sort]);
+  }, [products, categoryIds, inStockOnly, sort, query]);
+
+  // A new search, filter or sort starts again from the first page.
+  const [shownFor, setShownFor] = useState('');
+  const key = JSON.stringify([query.trim(), categoryIds, inStockOnly, sort]);
+  if (readUrl && shownFor !== key) {
+    if (shownFor) setPages(1);
+    setShownFor(key);
+  }
+  const shown = visible.slice(0, pages * PAGE_SIZE);
 
   const toggleCategory = (id: string) =>
     setCategoryIds((current) =>
       current.includes(id) ? current.filter((value) => value !== id) : [...current, id]
     );
 
-  const activeFilterCount = categoryIds.length + (inStockOnly ? 1 : 0);
+  const activeFilterCount = categoryIds.length + (inStockOnly ? 1 : 0) + (query.trim() ? 1 : 0);
   const clearAll = () => {
     setCategoryIds([]);
     setInStockOnly(false);
+    setQuery('');
   };
 
   const filterControls = (
@@ -146,6 +217,33 @@ export function ShopBrowser({ products, categories, lockedCategoryId }: ShopBrow
 
   return (
     <div>
+      <form role="search" className="mb-6" onSubmit={(event) => event.preventDefault()}>
+        <label htmlFor="shop-search" className="sr-only">
+          Search products
+        </label>
+        <div className="flex max-w-md items-center gap-2 border-b border-border focus-within:border-foreground">
+          <input
+            id="shop-search"
+            type="search"
+            value={query}
+            maxLength={100}
+            placeholder="Search products"
+            onChange={(event) => setQuery(event.target.value)}
+            className="h-11 w-full border-0 bg-transparent px-0 text-body-sm placeholder:text-muted-foreground focus:outline-none focus:ring-0"
+          />
+          {query ? (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="inline-flex min-h-11 items-center gap-1 text-caption text-muted-foreground hover:text-foreground"
+            >
+              <X aria-hidden="true" className="h-3 w-3" />
+              Clear
+            </button>
+          ) : null}
+        </div>
+      </form>
+
       {/* Desktop control row */}
       <div className="hidden items-end justify-between gap-6 border-b border-border pb-4 md:flex">
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -236,8 +334,26 @@ export function ShopBrowser({ products, categories, lockedCategoryId }: ShopBrow
         </button>
       </div>
 
+      <p className="sr-only" role="status">
+        {query.trim()
+          ? `${pluralize(visible.length, 'product')} for “${query.trim()}”`
+          : pluralize(visible.length, 'product')}
+      </p>
+
       {visible.length > 0 ? (
-        <ProductGrid className="mt-10 sm:mt-14" products={visible} priorityCount={2} />
+        <>
+          <ProductGrid className="mt-10 sm:mt-14" products={shown} priorityCount={2} />
+          {shown.length < visible.length ? (
+            <div className="mt-12 flex flex-col items-center gap-3">
+              <p className="text-caption text-muted-foreground">
+                Showing {shown.length} of {visible.length}
+              </p>
+              <Button variant="outline" onClick={() => setPages((current) => current + 1)}>
+                Show more
+              </Button>
+            </div>
+          ) : null}
+        </>
       ) : (
         <EmptyState
           eyebrow="No matches"

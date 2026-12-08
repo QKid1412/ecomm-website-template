@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, like, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, like, ne, or, sql, type SQL } from 'drizzle-orm';
 
 import { db } from '@/app/db';
 import {
@@ -19,7 +19,7 @@ import type { ProductStatus } from '@/app/lib/types';
 import { PLACEHOLDER_IMAGE } from '@/app/lib/utils';
 import { slugify } from '@/app/lib/variants';
 
-import { getSettings } from './settings';
+import { getSettings, settingsMediaUrls } from './settings';
 import { messageCounts } from './studio-messages';
 
 /**
@@ -230,6 +230,15 @@ export async function getStudioCategories() {
     .orderBy(asc(categories.sortOrder), asc(categories.name));
 }
 
+/** Products that can be chosen for the home page (not archived), by name. */
+export async function listProductChoices() {
+  return db
+    .select({ id: products.id, name: products.name, status: products.status })
+    .from(products)
+    .where(ne(products.status, 'archived'))
+    .orderBy(asc(products.name));
+}
+
 /** Everything the editor needs, including inactive variants; null if there is no such product. */
 export async function getStudioProduct(id: string) {
   const [product] = await db.select().from(products).where(eq(products.id, id));
@@ -263,6 +272,7 @@ export async function getStudioProduct(id: string) {
       id: image.id,
       url: image.imageUrl,
       isPrimary: !!image.isPrimary,
+      alt: image.altText ?? '',
     })),
     variants: variants.map((variant) => ({
       id: variant.id,
@@ -915,6 +925,24 @@ export async function arrangeProductImages(
   ]);
 }
 
+/** Sets an image's description for screen readers and search engines ('' clears it). */
+export async function setProductImageAlt(
+  actor: Actor,
+  productId: string,
+  imageId: string,
+  alt: string
+) {
+  const image = (await productImageRows(productId)).find((row) => row.id === imageId);
+  if (!image) throw new HttpError(404, 'Image not found');
+  await db.batch([
+    db
+      .update(productImages)
+      .set({ altText: alt || null })
+      .where(and(eq(productImages.id, imageId), eq(productImages.productId, productId))),
+    recordEvent(actor, 'image.describe', { type: 'product', id: productId }, { image_id: imageId }),
+  ]);
+}
+
 /** Removes an image (the next becomes primary if needed). Returns the removed file's URL. */
 export async function removeProductImage(actor: Actor, productId: string, imageId: string) {
   const image = (await productImageRows(productId)).find((row) => row.id === imageId);
@@ -940,11 +968,14 @@ export async function removeProductImage(actor: Actor, productId: string, imageI
 /** Of `urls`, those still referenced by any product image, product or collection. */
 export async function referencedImageUrls(urls: string[]) {
   if (urls.length === 0) return new Set<string>();
-  const { rows } = await db.execute<{ url: string }>(sql`
-    select image_url as url from ${productImages} where image_url in ${urls}
-    union select imageurl from ${products} where imageurl in ${urls}
-    union select image from ${categories} where image in ${urls}`);
-  return new Set(rows.map((row) => row.url));
+  const [{ rows }, inSettings] = await Promise.all([
+    db.execute<{ url: string }>(sql`
+      select image_url as url from ${productImages} where image_url in ${urls}
+      union select imageurl from ${products} where imageurl in ${urls}
+      union select image from ${categories} where image in ${urls}`),
+    settingsMediaUrls(),
+  ]);
+  return new Set([...rows.map((row) => row.url), ...urls.filter((url) => inSettings.has(url))]);
 }
 
 /* Collections --------------------------------------------------------------------------------- */
@@ -955,11 +986,13 @@ export async function listStudioCategories() {
     name: string;
     slug: string;
     description: string | null;
+    seo_title: string | null;
+    seo_description: string | null;
     image: string | null;
     products: number;
     active: number;
   }>(sql`
-    select c.id, c.name, c.slug, c.description, c.image,
+    select c.id, c.name, c.slug, c.description, c.seo_title, c.seo_description, c.image,
       count(p.id)::int as products,
       count(p.id) filter (where p.status = 'active')::int as active
     from ${categories} c left join ${products} p on p.category_id = c.id
@@ -970,6 +1003,8 @@ export async function listStudioCategories() {
     name: row.name,
     slug: row.slug,
     description: row.description ?? '',
+    seoTitle: row.seo_title ?? '',
+    seoDescription: row.seo_description ?? '',
     image: row.image,
     products: row.products,
     active: row.active,
@@ -1013,6 +1048,8 @@ export async function createCategory(actor: Actor, input: CategoryInput) {
         name: input.name,
         slug,
         description: input.description || null,
+        seoTitle: input.seoTitle || null,
+        seoDescription: input.seoDescription || null,
         sortOrder: sql`(select coalesce(max(sort_order), 0) + 1 from ${categories})`,
       }),
       recordEvent(actor, 'category.create', { type: 'category', id }, { name: input.name, slug }),
@@ -1037,8 +1074,20 @@ export async function updateCategory(actor: Actor, id: string, input: CategoryIn
     });
   }
   const changes = changed(
-    { name: before.name, slug: before.slug, description: before.description },
-    { name: input.name, slug, description: input.description }
+    {
+      name: before.name,
+      slug: before.slug,
+      description: before.description,
+      seo_title: before.seoTitle,
+      seo_description: before.seoDescription,
+    },
+    {
+      name: input.name,
+      slug,
+      description: input.description,
+      seo_title: input.seoTitle,
+      seo_description: input.seoDescription,
+    }
   );
   if (Object.keys(changes).length === 0) return;
   try {
@@ -1049,6 +1098,8 @@ export async function updateCategory(actor: Actor, id: string, input: CategoryIn
           name: input.name,
           slug,
           description: input.description || null,
+          seoTitle: input.seoTitle || null,
+          seoDescription: input.seoDescription || null,
           updatedAt: new Date(),
         })
         .where(eq(categories.id, id)),

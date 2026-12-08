@@ -31,10 +31,7 @@ export const middleware = auth((req) => {
   }
   if (req.auth && path === '/auth') return redirect('/');
 
-  // The path, for the not-found page to explain a refused studio visit (always overwritten).
-  const headers = new Headers(req.headers);
-  headers.set('x-store-path', path);
-  const response = NextResponse.next({ request: { headers } });
+  const response = NextResponse.next();
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.headers.set(name, value);
   return response;
 });

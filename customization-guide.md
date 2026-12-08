@@ -9,17 +9,40 @@ setting.
 | Section | Controls |
 | --- | --- |
 | **Store** | Store name (wordmark, titles, emails), tagline, contact email (contact page), announcement bar (empty hides it), footer note |
-| **Theme** | One of four presets, an optional accent colour, heading and body fonts — with a live preview |
-| **Home page** | Hero eyebrow, headline, introduction, button labels, up to 3 highlights |
-| **How we work** | Up to 4 numbered steps (home and about pages; none hides the section) |
-| **Quote and promises** | Pull quote between product sections; up to 3 promises above the footer |
+| **Brand** | Logo (replaces the typeset name in the header and footer), browser icon, and the default share image for social media |
+| **Theme** | One of five presets; optional background, button and accent colours; corner style; heading and body fonts. Colours that would make text hard to read are refused |
+| **Home page** | The home page's sections, top to bottom: show or hide each, reorder them, and edit what each shows (see below) |
 | **About page** | Title, introduction, story (blank line = new paragraph) |
-| **Shipping and policies** | Flat shipping rate, free-shipping threshold, shipping/returns and care texts on product pages |
-| **Inventory** | The low-stock level: product pages say "Only N left" at or below it, and the studio flags the variant (0 turns it off) |
-| **Search engines** | Title and description for search results and link previews |
+| **Policies** | Short shipping/returns and care notes on product pages, and full Shipping, Returns, Privacy and Terms pages at `/policies/…` (a page with no text is not published; the footer links the rest) |
+| **Shipping and stock** | Flat shipping rate, free-shipping threshold, and the low-stock level: product pages say "Only N left" at or below it, and the studio flags the variant (0 turns it off) |
+| **Social** | Instagram, Facebook, TikTok, Pinterest and YouTube profiles, linked from the footer |
+| **Search engines** | Title and description for search results and link previews. Products and collections have their own search-engine fields in their editors |
 
-Changes go live for everyone as soon as they are saved (the settings cache is cleared on save).
-Products, collections and discount codes have their own studio pages.
+**Preview on the store** shows your unsaved changes on the real storefront, at desktop or phone
+width, in your browser only (Next.js draft mode, switched on by an administrator-only route).
+**Save settings** publishes them to every visitor at once (the settings cache is cleared on
+save). Products, collections and discount codes have their own studio pages.
+
+### Home page sections
+
+A fixed set of sections — not a page builder. Each appears once; tick it to show it and use the
+arrows to move it.
+
+| Section | What it shows |
+| --- | --- |
+| **Opening banner** | Eyebrow, headline, introduction, a main button and a second link (each to a page on the site or an `https://` address), up to 3 highlights, and an optional photograph |
+| **Featured products** | Up to 8 products you choose, in your order; none chosen shows products marked "featured", else the newest |
+| **Collections** | Up to 6 collections you choose; none chosen shows every collection with something on sale |
+| **How we work** | Up to 4 numbered steps (also on the about page) |
+| **Quote** | A pull quote and attribution |
+| **Latest products** | The newest products on sale (2–24), skipping any already featured above |
+| **Image and text** | A photograph beside a heading, text and link; photograph on the left or right |
+| **Testimonials** | Up to 6 short customer quotes with a name and detail |
+| **Promises** | Up to 3 promises |
+| **Newsletter sign-up** | A larger sign-up band; the footer form can be kept on every page or switched off |
+
+Images uploaded in Settings are checked and re-encoded by the server like product photos, and
+stored in the same private storage (R2, or `LOCAL_MEDIA_DIR` in development).
 
 ### Theme presets
 
@@ -29,10 +52,16 @@ Products, collections and discount codes have their own studio pages.
 | **Minimal** | White, near-black and a cool slate accent; clean and product-first |
 | **Sage** | Soft green-grey neutrals and a botanical accent; calm and natural |
 | **Noir** | A dark storefront: charcoal, warm white and a gold accent |
+| **Harbour** | Cool off-white, deep navy buttons and a coral accent; bright and friendly |
 
-The **accent colour** replaces the preset's accent (buttons marked "accent", highlights). Text on
-it switches between light and dark automatically. Pick a colour with enough contrast against
-the preset's background; the preview shows the result.
+On top of a preset:
+
+- **Background** re-derives the surfaces, borders and text from one colour (dark text on a light
+  background, light text on a dark one). Mid-tones are refused: body text must reach 7:1.
+- **Buttons** sets the solid button colour; its text switches between light and dark for
+  contrast. A colour too close to the background (under 3:1) is refused.
+- **Accent** replaces the preset's accent (badges, highlights, low-stock notes).
+- **Corners**: the preset's own, square, softly rounded or rounded.
 
 Fonts: **Cormorant Garamond** (serif), **Jost** (geometric sans) and **Inter** (neutral sans),
 for headings and body independently.
@@ -41,8 +70,9 @@ for headings and body independently.
 
 - [`app/lib/themes.ts`](app/lib/themes.ts) defines each preset as a set of **colour tokens**
   (HSL triplets such as `38 44% 96%`) and a corner **radius**.
-- [`app/layout.tsx`](app/layout.tsx) reads the saved settings and writes the chosen preset's
-  tokens, the accent override and the fonts as CSS custom properties on `<html>`.
+- [`app/layout.tsx`](app/layout.tsx) reads the saved settings and writes the theme's tokens
+  (`themeTokens`: the preset, then the background, button, accent and corner overrides) and the
+  fonts as CSS custom properties on `<html>`.
 - [`tailwind.config.js`](tailwind.config.js) maps classes to the tokens:
   `bg-background`, `text-foreground`, `bg-surface-muted`, `border-border`, `bg-gold`,
   `rounded-md` (= `--radius`), `font-serif` (= heading font), `font-sans` (= body font).
@@ -53,7 +83,8 @@ for headings and body independently.
 | --- | --- |
 | `background` / `foreground` | Page background and main text |
 | `surface`, `surface-muted`, `surface-inverse` | Cards, quiet bands, the dark announcement/quote bands |
-| `primary` / `secondary` / `muted` / `accent` (+ `-foreground`) | Buttons, chips, muted text |
+| `primary` (+ `-foreground`) | Solid buttons (the studio's button colour replaces it) |
+| `secondary` / `muted` / `accent` (+ `-foreground`) | Chips, quiet fills, muted text |
 | `gold` / `gold-foreground` | The accent colour (the studio's accent override replaces it) |
 | `destructive`, `success` | Errors and confirmations |
 | `border`, `input`, `ring` | Lines, form fields, focus |
@@ -61,19 +92,19 @@ for headings and body independently.
 
 ## Add a theme preset
 
-1. In `app/lib/themes.ts`, copy an entry in `THEMES` under a new id (lowercase, e.g. `harbour`),
+1. In `app/lib/themes.ts`, copy an entry in `THEMES` under a new id (lowercase, e.g. `terracotta`),
    give it a `name`, a one-line `description`, `dark: true|false`, and set every token. The
    unit test `defines every token in every preset` fails if one is missing.
-2. Check contrast: `foreground` on `background`, `muted-foreground` on `background` and
-   `gold-foreground` on `gold` should all reach **4.5:1** (WebAIM's contrast checker works with
-   the hex equivalents).
+2. Check contrast: `foreground` on `background` should reach **7:1**, and `muted-foreground` on
+   `background`, `primary-foreground` on `primary` and `gold-foreground` on `gold` **4.5:1**. The
+   unit test `keeps every preset readable` checks the first three.
 3. That's all: the preset appears in **Settings → Theme**. Run `npm test`.
 
 Prompt for an AI coding agent:
 
-> Read customization-guide.md. Add a theme preset `harbour` to app/lib/themes.ts: navy text on a
-> sand background, white cards, a coral accent, 0.5rem corners. Check every text/background pair
-> reaches 4.5:1 contrast, and run `npm test`.
+> Read customization-guide.md. Add a theme preset `terracotta` to app/lib/themes.ts: dark brown
+> text on a warm sand background, white cards, terracotta buttons, an olive accent, 0.5rem corners.
+> Check the contrast of every text/background pair, and run `npm test`.
 
 ## Add a font
 
@@ -91,7 +122,9 @@ Settings are one validated JSON document (`store_settings` table, one row):
    [`app/lib/settings.ts`](app/lib/settings.ts), and validate it in `parseSettings` (unknown keys
    are refused, so the studio cannot store anything the code does not know).
 2. Add an input to [`app/components/studio/SettingsEditor.tsx`](app/components/studio/SettingsEditor.tsx).
-3. Read it: on the server with `await getSettings()`, in client components with `useSettings()`.
+3. Read it: in pages with `await getStorefrontSettings()` (which shows the draft during a studio
+   preview), in server logic that decides prices or sends email with `await getSettings()` (always
+   the published settings), and in client components with `useSettings()`.
 
 Stored documents saved by an older version are merged over the defaults (`withDefaults`), so a
 new field has a value immediately and no migration is needed.

@@ -28,7 +28,15 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-/** Name, URL and description; used for new and existing collections. */
+interface CategoryValues {
+  name: string;
+  slug: string;
+  description: string;
+  seoTitle: string;
+  seoDescription: string;
+}
+
+/** Name, URL, description and search-engine text; used for new and existing collections. */
 function CategoryForm({
   initial,
   slugLocked,
@@ -36,9 +44,9 @@ function CategoryForm({
   onCancel,
   submitLabel,
 }: {
-  initial: { name: string; slug: string; description: string };
+  initial: CategoryValues;
   slugLocked?: boolean;
-  onSubmit: (values: { name: string; slug: string; description: string }) => Promise<void>;
+  onSubmit: (values: CategoryValues) => Promise<void>;
   onCancel?: () => void;
   submitLabel: string;
 }) {
@@ -101,6 +109,40 @@ function CategoryForm({
         />
         <span className="text-caption text-destructive">{errors.description ?? errors._}</span>
       </label>
+      <details
+        className="text-body-sm sm:order-last sm:col-span-4"
+        open={Boolean(errors.seoTitle || errors.seoDescription) || undefined}
+      >
+        <summary className="cursor-pointer text-caption text-muted-foreground">
+          Search engines (optional)
+        </summary>
+        <div className="mt-2 grid gap-3 sm:grid-cols-[1fr_2fr]">
+          <label>
+            <span className="font-medium">Title</span>
+            <input
+              className={inputClass}
+              value={values.seoTitle}
+              maxLength={70}
+              placeholder={values.name || 'The collection name'}
+              aria-invalid={errors.seoTitle ? true : undefined}
+              onChange={(event) => setValues({ ...values, seoTitle: event.target.value })}
+            />
+            <span className="text-caption text-destructive">{errors.seoTitle}</span>
+          </label>
+          <label>
+            <span className="font-medium">Description</span>
+            <input
+              className={inputClass}
+              value={values.seoDescription}
+              maxLength={160}
+              placeholder="The collection description"
+              aria-invalid={errors.seoDescription ? true : undefined}
+              onChange={(event) => setValues({ ...values, seoDescription: event.target.value })}
+            />
+            <span className="text-caption text-destructive">{errors.seoDescription}</span>
+          </label>
+        </div>
+      </details>
       <div className="flex gap-2 sm:mt-6">
         <Button type="submit" disabled={busy}>
           {submitLabel}
@@ -180,7 +222,7 @@ export function CategoryManager({ categories }: { categories: StudioCategory[] }
         <h2 className="eyebrow mb-3">New collection</h2>
         <CategoryForm
           key={categories.length}
-          initial={{ name: '', slug: '', description: '' }}
+          initial={{ name: '', slug: '', description: '', seoTitle: '', seoDescription: '' }}
           submitLabel="Create"
           onSubmit={async (values) => {
             await call('/api/admin/categories', json('POST', values));
@@ -201,6 +243,8 @@ export function CategoryManager({ categories }: { categories: StudioCategory[] }
                     name: category.name,
                     slug: category.slug,
                     description: category.description,
+                    seoTitle: category.seoTitle,
+                    seoDescription: category.seoDescription,
                   }}
                   slugLocked={category.active > 0}
                   submitLabel="Save"

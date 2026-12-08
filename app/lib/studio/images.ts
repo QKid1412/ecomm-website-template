@@ -19,7 +19,12 @@ const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
  * Reads the multipart field `file`, validates and re-encodes it, then stores it. Nothing is
  * stored unless the image is valid; the caller records it in the database.
  */
-export async function receiveImage(request: Request, role: ImageRole, ownerId: string) {
+export async function receiveImage(
+  request: Request,
+  role: ImageRole,
+  ownerId: string,
+  options: { minDimension?: number } = {}
+) {
   // Refuse obvious oversize before reading the body.
   if (Number(request.headers.get('content-length') ?? 0) > MAX_UPLOAD_BYTES + 64 * 1024) {
     throw new HttpError(413, 'Images can be at most 4 MB', { fields: { file: 'At most 4 MB' } });
@@ -29,7 +34,7 @@ export async function receiveImage(request: Request, role: ImageRole, ownerId: s
   if (!(file instanceof File)) {
     throw new HttpError(400, 'Choose an image to upload', { fields: { file: 'Required' } });
   }
-  const prepared = await prepareImage(Buffer.from(await file.arrayBuffer()));
+  const prepared = await prepareImage(Buffer.from(await file.arrayBuffer()), options);
   if (!prepared.ok) {
     throw new HttpError(400, prepared.error, { fields: { file: prepared.error } });
   }

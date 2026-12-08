@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 
 import { PageHeader } from '@/app/components/layout/PageHeader';
+import { BreadcrumbJsonLd } from '@/app/components/seo/JsonLd';
 import { ShopBrowser } from '@/app/components/shop/ShopBrowser';
 import { EmptyState } from '@/app/components/ui/states';
 import { pluralize } from '@/app/lib/format';
@@ -26,14 +27,13 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     return { title: 'Collection not found' };
   }
 
+  const title = category.seo_title || category.name;
+  const description = category.seo_description || category.description || `Shop ${category.name}.`;
   return {
-    title: category.name,
-    description: category.description || `Shop ${category.name}.`,
+    title,
+    description,
     alternates: { canonical: `/collections/${category.slug}` },
-    openGraph: {
-      title: category.name,
-      description: category.description || undefined,
-    },
+    openGraph: { title, description, url: `/collections/${category.slug}` },
   };
 }
 
@@ -48,8 +48,15 @@ export default async function CategoryPage({ params }: PageProps) {
     getCategories(),
   ]);
 
+  const crumbs = [
+    { label: 'Home', href: '/' },
+    { label: 'Collections', href: '/collections' },
+    { label: category.name },
+  ];
+
   return (
     <>
+      <BreadcrumbJsonLd items={crumbs} path={`/collections/${category.slug}`} />
       <PageHeader
         eyebrow="Collection"
         title={category.name}
@@ -67,9 +74,9 @@ export default async function CategoryPage({ params }: PageProps) {
           <ShopBrowser products={products} categories={categories} lockedCategoryId={category.id} />
         ) : (
           <EmptyState
-            eyebrow="Between batches"
-            title={`No ${category.name.toLowerCase()} are finished right now`}
-            description="This collection is restocked a few times a year. The rest of the catalogue is open in the meantime."
+            eyebrow="Coming soon"
+            title={`Nothing in ${category.name} right now`}
+            description="New products are on their way. The rest of the shop is open in the meantime."
             action={{ href: '/shop', label: 'Shop all products' }}
             secondaryAction={{ href: '/collections', label: 'Other collections' }}
           />

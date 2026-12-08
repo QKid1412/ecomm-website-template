@@ -1,11 +1,12 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 
 import { validateEmail } from '@/app/lib/validation';
 import { cn } from '@/app/lib/utils';
 import { Spinner } from '@/app/components/ui/spinner';
+import { useSettings } from '@/app/components/SettingsProvider';
 
 type Status = 'idle' | 'submitting' | 'done' | 'error';
 
@@ -15,6 +16,8 @@ type Status = 'idle' | 'submitting' | 'done' | 'error';
  * introduced for the newsletter.
  */
 export function Newsletter({ className }: { className?: string }) {
+  const { newsletter } = useSettings();
+  const inputId = useId();
   const [email, setEmail] = useState('');
   const [status, setStatus] = useState<Status>('idle');
   const [message, setMessage] = useState<string | null>(null);
@@ -57,18 +60,18 @@ export function Newsletter({ className }: { className?: string }) {
   return (
     <div className={cn('max-w-prose', className)}>
       <p className="eyebrow">Newsletter</p>
-      <h2 className="mt-4 text-h3">New arrivals, first</h2>
-      <p className="mt-3 text-body text-muted-foreground">
-        Occasional emails about new products, restocks and offers. Unsubscribe any time.
-      </p>
+      <h2 className="mt-4 text-h3">{newsletter.title}</h2>
+      {newsletter.text ? (
+        <p className="mt-3 text-body text-muted-foreground">{newsletter.text}</p>
+      ) : null}
 
       <form onSubmit={handleSubmit} className="mt-7">
         <div className="flex items-end gap-3 border-b border-foreground/30 pb-2 focus-within:border-foreground">
-          <label htmlFor="newsletter-email" className="sr-only">
+          <label htmlFor={inputId} className="sr-only">
             Email address
           </label>
           <input
-            id="newsletter-email"
+            id={inputId}
             type="email"
             autoComplete="email"
             value={email}
