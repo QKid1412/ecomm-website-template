@@ -1,4 +1,4 @@
-import sharp from 'sharp';
+import sharp, { type Metadata } from 'sharp';
 
 /**
  * Uploaded images are decoded and re-encoded before they are stored: the format is read from the
@@ -21,7 +21,7 @@ export async function prepareImage(input: Buffer): Promise<Prepared> {
   if (input.length === 0) return { ok: false, error: 'The file is empty' };
   if (input.length > MAX_UPLOAD_BYTES) return { ok: false, error: 'Images can be at most 4 MB' };
 
-  let metadata: sharp.Metadata;
+  let metadata: Metadata;
   try {
     // limitInputPixels guards against decompression bombs before any pixel is decoded.
     metadata = await sharp(input, { limitInputPixels: MAX_DIMENSION * MAX_DIMENSION }).metadata();
