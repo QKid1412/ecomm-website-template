@@ -4,7 +4,9 @@ import { OrderStatus } from '@/app/components/orders/OrderStatus';
 import { StudioHeader } from '@/app/components/studio/StudioHeader';
 import { ActivityList } from '@/app/components/studio/ActivityList';
 import { StudioFigure } from '@/app/components/studio/ListControls';
+import { SetupChecklist } from '@/app/components/studio/SetupChecklist';
 import { getStudioOverview, OVERVIEW_WINDOW_DAYS } from '@/app/db/queries/studio';
+import { getSetupProgress } from '@/app/db/queries/studio-setup';
 import { requireAdminPage } from '@/app/lib/auth/server';
 import { formatDate, formatPrice, pluralize } from '@/app/lib/format';
 
@@ -12,12 +14,22 @@ export const metadata = { title: { absolute: 'Overview — Studio' } };
 
 export default async function OverviewPage() {
   await requireAdminPage('/admin');
-  const { orders, catalogue, lowStock, recentOrders, bestSellers, recentEvents, openMessages } =
-    await getStudioOverview();
+  const [
+    { orders, catalogue, lowStock, recentOrders, bestSellers, recentEvents, openMessages },
+    setup,
+  ] = await Promise.all([getStudioOverview(), getSetupProgress()]);
 
   return (
     <>
       <StudioHeader title="Overview" description="Where the store stands today." />
+
+      {setup.remaining > 0 || setup.setupTokenLeft ? (
+        <SetupChecklist
+          steps={setup.steps}
+          emptyCatalogue={setup.emptyCatalogue}
+          setupTokenLeft={setup.setupTokenLeft}
+        />
+      ) : null}
 
       <section aria-labelledby="orders-heading">
         <h2 id="orders-heading" className="eyebrow mb-3">

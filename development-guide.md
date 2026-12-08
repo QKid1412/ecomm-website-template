@@ -25,6 +25,7 @@ In `.env.local` set at least:
 Then:
 
 ```bash
+npm run env:check      # names anything missing or malformed (never prints values)
 npm run db:migrate     # create the tables
 npm run db:seed        # sample collections and products (optional, idempotent)
 npm run dev            # http://localhost:3000
@@ -32,7 +33,10 @@ npm run dev            # http://localhost:3000
 
 Without `RESEND_API_KEY`, emails (confirmation links, password resets, receipts) are printed in
 the terminal, or appended to `EMAIL_OUTBOX_FILE` if set. Sign up with `OWNER_EMAIL`, open the
-confirmation link from the terminal, and `/admin` opens.
+confirmation link from the terminal, and `/admin` opens. The same check runs when the server
+starts (`instrumentation.ts`) and lists problems in the terminal. `npm run db:seed` refuses a
+database listed in `PRODUCTION_DB_ENDPOINTS` or a Vercel production build; a live store loads
+the sample catalogue from the studio overview instead.
 
 ## Architecture
 

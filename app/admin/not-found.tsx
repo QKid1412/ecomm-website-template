@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 
 import { getSettings } from '@/app/db/queries/settings';
+import { hasAdmin, ownerSetupConfigured } from '@/app/lib/auth/owner';
 import { getSessionUser, getUserRoles } from '@/app/lib/auth/server';
 
 import { EmptyState } from '../components/ui/states';
@@ -21,13 +22,23 @@ export default async function StudioNotFound() {
   const admin = user ? (await getUserRoles(user.id)).includes('admin') : false;
   if (user && !admin) {
     const { name } = await getSettings();
+    // First run with a setup code configured: the owner can claim the studio from here.
+    const setup = ownerSetupConfigured() && !(await hasAdmin());
     return (
       <div className="container-editorial section">
         <EmptyState
           eyebrow="Studio"
           title={`The studio is for the ${name} team`}
-          description="Your account does not have studio access. If you run this store, sign in with the owner's email address."
-          action={{ href: '/shop', label: 'Shop all products' }}
+          description={
+            setup
+              ? 'Your account does not have studio access yet. Setting up this store? Enter the setup code from your hosting settings.'
+              : "Your account does not have studio access. If you run this store, sign in with the owner's email address."
+          }
+          action={
+            setup
+              ? { href: '/admin/setup', label: 'Enter the setup code' }
+              : { href: '/shop', label: 'Shop all products' }
+          }
           secondaryAction={{ href: '/account', label: 'Your account' }}
         />
       </div>

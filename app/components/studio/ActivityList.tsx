@@ -45,6 +45,8 @@ const ACTIONS: Record<string, string> = {
   'discount.update': 'edited a discount',
   'settings.update': 'changed the store settings',
   'media.delete': 'deleted an unused image',
+  'catalogue.sample': 'loaded the sample catalogue',
+  'owner.claim': 'became the store’s administrator with the setup code',
   'media.sweep': 'removed unused images',
 };
 

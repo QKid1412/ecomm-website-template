@@ -90,6 +90,12 @@ export default {
         'Your email. Sign up with it on the deployed store and confirm it: that account becomes the admin. Until your own domain is verified in Resend, confirmation emails reach only the address you signed up to Resend with, so use that address (or set up Google sign-in).',
     },
     {
+      key: 'OWNER_SETUP_TOKEN',
+      description:
+        'Optional fallback if the OWNER_EMAIL confirmation email cannot reach you: a long random code. Sign in with any account, open /admin/setup and enter it (works only while the store has no admin). Remove it afterwards.',
+      optional: true,
+    },
+    {
       key: 'AUTH_GOOGLE_ID',
       description: 'Google sign-in (optional): OAuth client id.',
       url: 'https://console.cloud.google.com/apis/credentials',

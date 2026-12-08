@@ -23,6 +23,8 @@ const RATE_LIMITS = {
   discountCheck: { limit: 15, windowSeconds: 10 * 60 },
   orderCreate: { limit: 10, windowSeconds: 10 * 60 },
   adminWrite: { limit: 60, windowSeconds: 60 },
+  ownerSetup: { limit: 5, windowSeconds: 60 * 60 },
+  ownerSetupIp: { limit: 10, windowSeconds: 60 * 60 },
   accountWrite: { limit: 120, windowSeconds: 60 },
 } as const;
 

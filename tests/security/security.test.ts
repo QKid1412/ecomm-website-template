@@ -3193,6 +3193,75 @@ describe('studio catalogue tools', () => {
   });
 });
 
+// --- First run: the owner setup code and the sample catalogue
+
+const SETUP_TOKEN = process.env.OWNER_SETUP_TOKEN?.trim() ?? '';
+
+describe('first run', () => {
+  it('refuses the setup code to visitors, wrong codes and stores that already have an admin', async () => {
+    const setup = (client: Client, body: unknown) => client.json('POST', '/api/admin/setup', body);
+    assert.equal((await setup(anon, { token: 'x' })).status, 401);
+    const visitor = await createUser('setup-visitor');
+    createdUserIds.push(visitor.id);
+    if (!SETUP_TOKEN) {
+      // Off unless OWNER_SETUP_TOKEN is set: the route and the page do not exist.
+      assert.equal((await setup(visitor.client, { token: 'x' })).status, 404);
+      assert.equal((await visitor.client.page('/admin/setup')).status, 404);
+      return;
+    }
+    assert.equal((await setup(visitor.client, {})).status, 400);
+    assert.equal((await setup(visitor.client, { token: SETUP_TOKEN, extra: 1 })).status, 400);
+    assert.equal((await setup(visitor.client, { token: 'a'.repeat(201) })).status, 400);
+    const wrong = await setup(visitor.client, { token: `${SETUP_TOKEN}x` });
+    assert.equal(wrong.status, 403);
+    assert.ok(!JSON.stringify(wrong.data).includes(SETUP_TOKEN), 'the code is never echoed');
+    // The development database already has administrators: the right code is refused too.
+    const right = await setup(visitor.client, { token: SETUP_TOKEN });
+    assert.equal(right.status, 409);
+    assert.equal(right.data!.code, 'HAS_ADMIN');
+    const [{ admin }] =
+      await sql`select exists (select 1 from user_roles ur join roles r on r.id = ur.role_id where ur.user_id = ${visitor.id} and r.name = 'admin') as admin`;
+    assert.equal(admin, false);
+
+    const page = await visitor.client.page('/admin/setup');
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /already has an administrator/);
+    const signedOut = await anon.page('/admin/setup');
+    assert.ok([302, 303, 307].includes(signedOut.status));
+    assert.match(signedOut.headers.get('location') ?? '', /\/auth\?redirectTo=%2Fadmin%2Fsetup/);
+  });
+
+  it('rate-limits setup code attempts per account', async (t) => {
+    if (!SETUP_TOKEN) return t.skip('OWNER_SETUP_TOKEN is not set');
+    const guesser = await createUser('setup-guesser');
+    createdUserIds.push(guesser.id);
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      statuses.push(
+        (await guesser.client.json('POST', '/api/admin/setup', { token: `guess-${i}` })).status
+      );
+    }
+    assert.deepEqual(statuses.slice(0, 5), [403, 403, 403, 403, 403]);
+    assert.equal(statuses[5], 429);
+  });
+
+  it('loads the sample catalogue only for an administrator, and only into an empty store', async () => {
+    const customer = await createUser('sample-customer');
+    createdUserIds.push(customer.id);
+    assert.equal((await anon.json('POST', '/api/admin/sample-catalogue')).status, 401);
+    assert.equal((await customer.client.json('POST', '/api/admin/sample-catalogue')).status, 403);
+    const admin = await createUser('sample-admin');
+    createdUserIds.push(admin.id);
+    await sql`insert into user_roles (user_id, role_id) select ${admin.id}, id from roles where name = 'admin'`;
+    const [{ before }] = await sql`select count(*)::int as before from products`;
+    const refused = await admin.client.json('POST', '/api/admin/sample-catalogue');
+    assert.equal(refused.status, 409);
+    assert.equal(refused.data!.code, 'NOT_EMPTY');
+    const [{ after }] = await sql`select count(*)::int as after from products`;
+    assert.equal(after, before);
+  });
+});
+
 // --- Rate limiting (enforced, with Retry-After)
 
 describe('rate limiting', () => {

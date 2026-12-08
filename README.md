@@ -96,10 +96,11 @@ domain included.
 | `npm run dev` | Development server on <http://localhost:3000> |
 | `npm run build` / `npm start` | Production build / serve it |
 | `npm run typecheck` · `lint` · `format` | Checks |
+| `npm run env:check` | Which environment variables are missing or wrong (never prints values) |
 | `npm test` | Unit tests (no database or network) |
 | `npm run test:security` | Security suite against a running dev server and a development database |
 | `npm run db:migrate` | Apply migrations |
-| `npm run db:seed` | Add the sample catalogue (idempotent) |
+| `npm run db:seed` | Add the sample catalogue to a development database (idempotent; refuses production — use the studio's **Load sample catalogue**) |
 | `npm run db:grant-admin -- <email>` | Make an account an admin (`--revoke` to undo) |
 | `npm run db:verify` | Check the database matches the schema |
 | `npm run domain:add -- <domain>` | Connect a custom domain on Vercel |

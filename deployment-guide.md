@@ -33,8 +33,12 @@ the config file only names services, so it is safe to commit.
    ```bash
    vibe-deploy secrets set AUTH_SECRET          # paste the output of: npx auth secret
    vibe-deploy secrets set OWNER_EMAIL          # your email: this account becomes the admin
+   vibe-deploy secrets set OWNER_SETUP_TOKEN    # optional fallback: a long random code (see below)
    vibe-deploy secrets set AUTH_GOOGLE_ID       # optional, with AUTH_GOOGLE_SECRET
    ```
+
+   Make a setup code with
+   `node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"`.
 
 4. **Preview, then deploy:**
 
@@ -67,6 +71,10 @@ Good to know before the first deploy:
   changes with `vibe-deploy deploy`.
 - **Preview deployments share production's settings** (database, Stripe, R2): treat them as
   production.
+- **Check the configuration** at any time with `npm run env:check` (your `.env.local`), or
+  against production's values: `vercel env pull .env.production.local`, then
+  `npm run env:check -- --file .env.production.local --production`. It names what is missing or
+  wrong and never prints a value. The deployed site logs the same check when it starts.
 
 ## After the first deploy
 
@@ -76,15 +84,21 @@ Good to know before the first deploy:
    **Until you verify a domain in Resend, confirmation emails reach only the address you signed
    up to Resend with.** Use that address as `OWNER_EMAIL`, or set up Google sign-in, or verify
    your domain first (step 5).
+   **Or use the setup code:** with `OWNER_SETUP_TOKEN` set, sign up with any address, open
+   `/admin/setup` (the studio links to it) and enter the code. It works only while the store
+   has no admin, is rate-limited and is recorded in the activity log. Remove the variable
+   afterwards (the overview reminds you).
    More admins: `npm run db:grant-admin -- person@example.com` with `DATABASE_URL` pointing at
    the production database.
-2. **Set up the store** in **Settings**: name, tagline, theme, texts, shipping, contact email.
-3. **Add products** in **Products** (new products start as drafts; publish when ready) and
-   **Collections**.
-4. **Sample catalogue (optional).** Production starts empty. To try the store with the sample
-   products, run `npm run db:seed` once against the production database
-   (`vercel env pull .env.production.local`, then
-   `DATABASE_URL=... npm run db:seed`). Archive or delete them before launch.
+2. **Follow the checklist** on the studio overview (**Get your store ready**): name and logo,
+   contact email, collections, products and photos, services, and a test purchase. It
+   disappears once everything is done.
+3. **Sample catalogue (optional).** Production starts empty. While it is, the checklist offers
+   **Load sample catalogue**: three collections and a few products with artwork, to see the
+   store filled. They have never been ordered, so you can delete them before launch.
+   (`npm run db:seed` does the same for development databases; it refuses production.)
+4. **Make a test purchase** in Stripe test mode, then ship and refund it from **Orders** to see
+   every email the customer receives.
 5. **Email.** Until you verify a domain in Resend, the Resend sandbox sender can only email your
    own Resend account address. Verify your domain in Resend and set `RESEND_FROM_EMAIL` to an
    address on it, e.g. `Your Store <hello@yourdomain.com>`, then redeploy.

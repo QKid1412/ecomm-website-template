@@ -43,6 +43,10 @@ cancellations and refunds — is recorded in an activity log with who made it (a
 `stripe` for dashboard refunds) and what changed, in the same database statement as the
 change itself.
 The owner bootstrap (`OWNER_EMAIL`) grants admin only to that address once it is verified.
+The fallback setup code (`OWNER_SETUP_TOKEN`, 24+ characters) is off unless set, works only
+while the store has no administrator (checked in the same statement that grants the role),
+is compared in constant time, is rate-limited per account and per IP, is never echoed, and the
+claim is logged. The studio reminds the owner to remove it once they are in.
 
 **Input.** Studio and account bodies (products, collections, discounts, settings, stock,
 order status, profile, contact) are parsed against an allow-list of fields; unknown fields are
