@@ -12,13 +12,15 @@ interface PaymentFormProps {
   amount: number;
   onSuccess: () => void;
   onCancel: () => void;
+  /** Billing country and postcode to start from (the shipping address's); the shopper can change them. */
+  billing?: { country: string; postalCode: string };
 }
 
 /**
  * Renders inside the <Elements> provider created by the checkout page, which
  * already owns the PaymentIntent — this component only confirms it.
  */
-export default function PaymentForm({ amount, onSuccess, onCancel }: PaymentFormProps) {
+export default function PaymentForm({ amount, onSuccess, onCancel, billing }: PaymentFormProps) {
   const stripe = useStripe();
   const elements = useElements();
   const [isProcessing, setIsProcessing] = useState(false);
@@ -53,7 +55,19 @@ export default function PaymentForm({ amount, onSuccess, onCancel }: PaymentForm
   return (
     <form onSubmit={handleSubmit} className="space-y-8">
       <div className="border border-border bg-surface p-5 sm:p-6">
-        <PaymentElement />
+        <PaymentElement
+          options={
+            billing
+              ? {
+                  defaultValues: {
+                    billingDetails: {
+                      address: { country: billing.country, postal_code: billing.postalCode },
+                    },
+                  },
+                }
+              : undefined
+          }
+        />
       </div>
 
       <div className="space-y-3">

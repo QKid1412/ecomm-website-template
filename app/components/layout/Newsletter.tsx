@@ -36,6 +36,7 @@ export function Newsletter({ className }: { className?: string }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          kind: 'newsletter',
           name: 'Newsletter signup',
           email: email.trim(),
           message: 'Requested to join the newsletter.',

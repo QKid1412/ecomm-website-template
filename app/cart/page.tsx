@@ -5,11 +5,18 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
+import {
+  FreeShippingProgress,
+  LineProblem,
+  bagBlocked,
+  lineMax,
+} from '@/app/components/cart/CartLineParts';
 import { PageHeader } from '@/app/components/layout/PageHeader';
+import { useAuth } from '@/app/context/AuthContext';
 import { QuantityStepper } from '@/app/components/ui/quantity-stepper';
 import { EmptyState } from '@/app/components/ui/states';
 import { useSettings } from '@/app/components/SettingsProvider';
-import { freeShippingRemaining, shippingFor } from '@/app/lib/settings';
+import { shippingFor } from '@/app/lib/settings';
 import { formatPrice, pluralize } from '@/app/lib/format';
 import { describeVariant } from '@/app/lib/variants';
 import { useStore } from '@/app/lib/store';
@@ -17,16 +24,21 @@ import { getProductImage } from '@/app/lib/utils';
 import { Button } from '@/app/components/ui/button';
 
 export default function CartPage() {
-  const { cart, removeFromCart, updateQuantity } = useStore();
+  const { cart, removeFromCart, updateQuantity, refreshCart } = useStore();
+  const { user, loading } = useAuth();
   const [mounted, setMounted] = useState(false);
 
   // The cart is persisted to storage, so hold render until after hydration.
   useEffect(() => setMounted(true), []);
 
+  // Prices and stock may have changed since the products were added.
+  useEffect(() => {
+    if (!loading) void refreshCart(Boolean(user));
+  }, [loading, user, refreshCart]);
+
   const subtotal = cart.reduce((sum, item) => sum + item.variant.price * item.quantity, 0);
   const itemCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const rule = useSettings().shipping;
-  const remaining = freeShippingRemaining(Math.round(subtotal * 100), rule) / 100;
   const shipping = shippingFor(Math.round(subtotal * 100), rule) / 100;
 
   if (!mounted) {
@@ -114,6 +126,7 @@ export default function CartPage() {
                           .filter(Boolean)
                           .join(' · ')}
                       </p>
+                      <LineProblem item={item} />
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-4">
@@ -121,7 +134,7 @@ export default function CartPage() {
                         size="sm"
                         label={item.product.name}
                         value={item.quantity}
-                        max={Math.max(item.product.stock || 99, 1)}
+                        max={lineMax(item)}
                         onChange={(quantity) => updateQuantity(item.variant.id, quantity)}
                       />
                       <button
@@ -172,16 +185,25 @@ export default function CartPage() {
                     {formatPrice(subtotal + shipping)}
                   </span>
                 </div>
-                {remaining > 0 ? (
-                  <p className="mt-2 text-caption text-muted-foreground">
-                    {formatPrice(remaining)} away from complimentary shipping.
-                  </p>
-                ) : null}
+                <div className="mt-4">
+                  <FreeShippingProgress subtotal={subtotal} rule={rule} />
+                </div>
               </div>
 
-              <Button asChild full size="lg" className="mt-8">
-                <Link href="/checkout">Proceed to checkout</Link>
-              </Button>
+              {bagBlocked(cart) ? (
+                <>
+                  <Button full size="lg" className="mt-8" disabled>
+                    Proceed to checkout
+                  </Button>
+                  <p role="status" className="mt-3 text-caption text-destructive">
+                    Some items in your bag need attention first.
+                  </p>
+                </>
+              ) : (
+                <Button asChild full size="lg" className="mt-8">
+                  <Link href="/checkout">Proceed to checkout</Link>
+                </Button>
+              )}
             </div>
           </aside>
         </div>

@@ -21,11 +21,13 @@ import { notifyCustomer } from './status';
  * The one path from a payment to an order, used by the browser and the Stripe webhook alike.
  * Stripe (asked server-side) says what was paid and where it ships; the UNIQUE payment-intent
  * column makes it idempotent. If stock ran out between checkout and payment, the payment is
- * refunded (idempotently) and recorded as a refunded order.
+ * refunded (idempotently) and recorded as a refunded order. A payment already refunded in full
+ * (in Stripe) is never recorded; a verified payment that cannot be recorded (no address, account
+ * gone) is refunded rather than kept without an order.
  */
 export async function fulfilPaymentIntent(paymentIntentId: string, userId: string) {
   const paymentIntent: Stripe.PaymentIntent = await stripe.paymentIntents
-    .retrieve(paymentIntentId)
+    .retrieve(paymentIntentId, { expand: ['latest_charge'] })
     .catch((error) => {
       if (error?.code === 'resource_missing') throw new HttpError(400, 'Unknown payment');
       throw error;
@@ -34,13 +36,36 @@ export async function fulfilPaymentIntent(paymentIntentId: string, userId: strin
     verifyPaymentIntentForOrder(paymentIntent, userId)
   );
 
+  const charge = paymentIntent.latest_charge;
+  if (charge && typeof charge === 'object' && charge.refunded) {
+    const existing = await findOrderByPaymentIntent(paymentIntent.id);
+    if (existing) {
+      throw new HttpError(409, 'This order has already been recorded', {
+        code: 'ORDER_EXISTS',
+        order: existing,
+      });
+    }
+    throw new HttpError(409, 'This payment has been refunded, so no order was placed.', {
+      code: 'PAYMENT_REFUNDED',
+    });
+  }
+
   const address = fromStripeShipping(paymentIntent.shipping);
-  if (!address) throw new HttpError(400, 'This payment has no shipping address');
-  const [profile] = await db
-    .select({ email: profiles.email })
-    .from(profiles)
-    .where(eq(profiles.id, userId));
-  if (!profile) throw new HttpError(404, 'Account not found');
+  const [profile] = address
+    ? await db.select({ email: profiles.email }).from(profiles).where(eq(profiles.id, userId))
+    : [];
+  if (!address || !profile) {
+    // Paid and verified, but nothing to ship to or no account to file it under: give it back.
+    await refundInFull(paymentIntent.id, `unrecordable-${paymentIntent.id}`, 'unrecordable');
+    console.error(
+      `Refunded ${paymentIntent.id}: ${address ? 'account gone' : 'no shipping address'}`
+    );
+    throw new HttpError(
+      409,
+      'We could not record this order, so your payment has been refunded in full.',
+      { code: 'PAYMENT_REFUNDED' }
+    );
+  }
 
   const order = {
     userId,

@@ -45,16 +45,37 @@ the config file only names services, so it is safe to commit.
 
 What vibe-deploy sets for you: `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `STRIPE_SECRET_KEY`,
 `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET` (for
-`/api/webhooks/stripe`, event `payment_intent.succeeded`), `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`,
+`/api/webhooks/stripe`, events `payment_intent.succeeded` and `charge.refunded`), `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`,
 `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL` and
 `NEXT_PUBLIC_APP_URL` (your custom domain once verified, otherwise the `.vercel.app` address).
 The complete list, with what each one does, is in [`.env.example`](.env.example).
+`vibe.config.ts` lists every variable the store needs under `env.required`, so a missing one
+stops the deploy before the build rather than surfacing later at checkout or upload.
+
+Good to know before the first deploy:
+
+- **Fork or clone?** If the folder has a git `origin`, vibe-deploy deploys that repository and
+  ignores `github.repository`. After forking, `origin` is your fork. After a plain clone of the
+  template, run `git remote remove origin` first so vibe-deploy creates your own repository.
+- **Pick a unique `projectName`.** Until you add a custom domain, the store's address is
+  `https://<projectName>.vercel.app`; a common name may already be taken, and the Stripe
+  webhook and email links would point at the wrong site. After the first deploy, check the
+  address Vercel shows and the webhook URL in Stripe; if you add a domain later, run
+  `vibe-deploy deploy` again so both follow it.
+- **Migrations run only through vibe-deploy.** It applies the committed migrations before each
+  build. A plain `git push` also builds on Vercel but does not migrate, so deploy schema
+  changes with `vibe-deploy deploy`.
+- **Preview deployments share production's settings** (database, Stripe, R2): treat them as
+  production.
 
 ## After the first deploy
 
 1. **Become the admin.** Open the store, sign up with your `OWNER_EMAIL` address and click the
    confirmation link emailed to you (or sign in with Google using that address). On that sign-in
    your account gets the admin role; open `/admin`.
+   **Until you verify a domain in Resend, confirmation emails reach only the address you signed
+   up to Resend with.** Use that address as `OWNER_EMAIL`, or set up Google sign-in, or verify
+   your domain first (step 5).
    More admins: `npm run db:grant-admin -- person@example.com` with `DATABASE_URL` pointing at
    the production database.
 2. **Set up the store** in **Settings**: name, tagline, theme, texts, shipping, contact email.
@@ -116,7 +137,8 @@ CVC. To go live:
 1. Activate your Stripe account (business details, bank account).
 2. In `vibe.config.ts` set `payments.stripe.environment: 'live'`, connect your live keys with
    vibe-deploy, and deploy. A live webhook endpoint is created for the live keys.
-3. Place a real order for a small amount and refund it from **Orders** to check the whole path.
+3. Place a real order for a small amount and cancel it from **Orders** (before marking it
+   shipped) to check the whole path, including the refund.
 
 ## Deploy by hand
 
@@ -126,15 +148,17 @@ CVC. To go live:
    the R2 values, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `NEXT_PUBLIC_APP_URL`).
 3. Run the migrations from your machine: `DATABASE_URL=<direct url> npm run db:migrate`.
 4. In Stripe → Developers → Webhooks, add `https://<your-domain>/api/webhooks/stripe` with the
-   event `payment_intent.succeeded`; copy its signing secret into `STRIPE_WEBHOOK_SECRET`.
+   events `payment_intent.succeeded` and `charge.refunded`; copy its signing secret into
+   `STRIPE_WEBHOOK_SECRET`.
 5. In Cloudflare R2, create a private bucket and an API token with read/write access to it.
 6. Deploy. Add your domain in Vercel → Domains and set `NEXT_PUBLIC_APP_URL` to it.
 
 ## Updating, backups and costs
 
-- **Updating:** push to `main` (Vercel deploys) or run `vibe-deploy deploy`. Schema changes:
-  edit `app/db/schema.ts`, `npm run db:generate`, commit the new migration; vibe-deploy applies
-  it and refuses destructive ones without confirmation.
+- **Updating:** run `vibe-deploy deploy`. Pushing to `main` also deploys on Vercel, but does not
+  run migrations: when an update includes a new migration (`app/db/migrations`), deploy it with
+  vibe-deploy. Schema changes: edit `app/db/schema.ts`, `npm run db:generate`, commit the new
+  migration; vibe-deploy applies it and refuses destructive ones without confirmation.
 - **Backups:** Neon keeps point-in-time history (length depends on plan); create a branch before
   risky changes. Orders are never deleted by the app.
 - **Costs** (small store, at the time of writing): Vercel Hobby, Neon Free, R2 (10 GB free),

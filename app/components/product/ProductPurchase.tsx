@@ -29,7 +29,6 @@ const optionValues = (product: Product, index: number) => [
 
 export function ProductPurchase({ product }: { product: Product }) {
   const addToCart = useStore((state) => state.addToCart);
-  const updateQuantity = useStore((state) => state.updateQuantity);
   const openCart = useUIStore((state) => state.openCart);
 
   const [quantity, setQuantity] = useState(1);
@@ -81,22 +80,16 @@ export function ProductPurchase({ product }: { product: Product }) {
   const handleAdd = async () => {
     if (soldOut || !variant) return;
 
-    // addToCart always adds a single unit; settle the final quantity in one
-    // absolute update so the server copy cannot drift from the local one.
-    await Promise.resolve(addToCart(product, variant));
-
-    if (quantity > 1) {
-      const current =
-        useStore.getState().cart.find((item) => item.variant.id === variant.id)?.quantity ?? 1;
-      await Promise.resolve(
-        updateQuantity(variant.id, Math.min(current + quantity - 1, Math.max(stock, 1)))
-      );
+    // Never beyond stock, counting what is already in the bag.
+    const added = addToCart(product, variant, quantity);
+    if (added === 0) {
+      toast.error(`Your bag already holds all ${stock} available`);
+      return;
     }
-
     toast.success(
-      quantity === 1
+      added === 1
         ? `${product.name} added to your bag`
-        : `${quantity} × ${product.name} added to your bag`
+        : `${added} × ${product.name} added to your bag`
     );
     openCart();
   };

@@ -115,7 +115,7 @@ export function ShopBrowser({ products, categories, lockedCategoryId }: ShopBrow
             type="checkbox"
             checked={inStockOnly}
             onChange={(event) => setInStockOnly(event.target.checked)}
-            className="h-4 w-4 rounded-md border-border text-foreground focus:ring-0 focus:ring-offset-0"
+            className="h-4 w-4 rounded-md border-border text-foreground focus:ring-0 focus:ring-offset-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           />
           In stock only
         </label>
@@ -134,7 +134,7 @@ export function ShopBrowser({ products, categories, lockedCategoryId }: ShopBrow
                 name="shop-sort-sheet"
                 checked={sort === option.key}
                 onChange={() => setSort(option.key)}
-                className="h-4 w-4 border-border text-foreground focus:ring-0 focus:ring-offset-0"
+                className="h-4 w-4 border-border text-foreground focus:ring-0 focus:ring-offset-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
               />
               {option.label}
             </label>
@@ -182,7 +182,7 @@ export function ShopBrowser({ products, categories, lockedCategoryId }: ShopBrow
               type="checkbox"
               checked={inStockOnly}
               onChange={(event) => setInStockOnly(event.target.checked)}
-              className="h-3.5 w-3.5 rounded-md border-border text-foreground focus:ring-0 focus:ring-offset-0"
+              className="h-3.5 w-3.5 rounded-md border-border text-foreground focus:ring-0 focus:ring-offset-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
             />
             In stock only
           </label>

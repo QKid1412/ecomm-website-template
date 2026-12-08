@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 
+import { bagBlocked } from '@/app/components/cart/CartLineParts';
 import { DiscountCodeField } from '@/app/components/checkout/DiscountCodeField';
 import { OrderSummary } from '@/app/components/checkout/OrderSummary';
 import { PaymentStep } from '@/app/components/checkout/PaymentStep';
@@ -52,7 +53,7 @@ const toQuote = (data: {
 
 export default function CheckoutPage() {
   const router = useRouter();
-  const { cart, getCartTotal, clearCart } = useStore();
+  const { cart, getCartTotal, refreshCart } = useStore();
 
   const [currentStep, setCurrentStep] = useState<CheckoutStep>('shipping');
   const [shippingInfo, setShippingInfo] = useState<ShippingInfo>(EMPTY_SHIPPING);
@@ -64,6 +65,11 @@ export default function CheckoutPage() {
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => setMounted(true), []);
+
+  // Prices and stock may have changed since the products were added (checkout needs a sign-in).
+  useEffect(() => {
+    void refreshCart(true);
+  }, [refreshCart]);
 
   // Pre-fill from the saved profile so returning shoppers type as little as possible.
   useEffect(() => {
@@ -89,7 +95,7 @@ export default function CheckoutPage() {
         if (!profile) return;
 
         const [firstName = '', ...rest] = (profile.full_name || '').split(' ');
-        setShippingInfo({
+        const saved: ShippingInfo = {
           firstName,
           lastName: rest.join(' '),
           email: profile.email || '',
@@ -99,6 +105,17 @@ export default function CheckoutPage() {
           zipCode: profile.postal_code || '',
           country: profile.country || 'US',
           phone: profile.phone || '',
+        };
+        // Saved details fill only what is still empty: a slow response never overwrites typing.
+        setShippingInfo((current) => {
+          const keys = Object.keys(saved) as (keyof ShippingInfo)[];
+          const typed = keys.some((key) => key !== 'country' && current[key].trim());
+          if (!typed) return saved;
+          const merged = { ...current };
+          for (const key of keys) {
+            if (key !== 'country' && !current[key].trim()) merged[key] = saved[key];
+          }
+          return merged;
         });
       } catch {
         /* A pre-fill failure must never block checkout. */
@@ -139,6 +156,10 @@ export default function CheckoutPage() {
   };
 
   const startPayment = async () => {
+    if (bagBlocked(cart)) {
+      toast.error('Some items in your bag need attention first');
+      return;
+    }
     setPreparingPayment(true);
     try {
       // Products, quantities and the address; the server prices the order from Neon.
@@ -157,6 +178,10 @@ export default function CheckoutPage() {
       if (data.error) throw new Error(data.error);
 
       setClientSecret(data.clientSecret);
+      // The server's price wins; if it differs, the bag was stale, so refresh what it shows.
+      if (Math.round(Number(data.subtotal) * 100) !== Math.round(subtotal * 100)) {
+        void refreshCart(true);
+      }
       setQuote(toQuote(data));
       setCurrentStep('payment');
     } catch (error) {
@@ -168,31 +193,13 @@ export default function CheckoutPage() {
     }
   };
 
-  const handlePaymentSuccess = async () => {
-    try {
-      // The server verifies the payment with Stripe; the webhook may already have recorded it.
-      const response = await fetch('/api/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ payment_intent_id: clientSecret?.split('_secret_')[0] }),
-      });
-
-      const data = (await response.json().catch(() => ({}))) as { code?: string; error?: string };
-      if (data.code === 'REFUNDED_OUT_OF_STOCK') {
-        clearCart();
-        toast.error(data.error);
-        router.push('/orders');
-        return;
-      }
-      if (!response.ok && data.code !== 'ORDER_EXISTS') {
-        throw new Error('Could not record the order');
-      }
-
-      clearCart();
-      router.push('/payment-success');
-    } catch {
-      toast.error('Your payment went through, but we could not record the order. Contact us.');
-    }
+  // The confirmation page reads the payment back from Stripe and records the order, the same
+  // way it does when a bank redirect returns there; it empties the bag once the order exists.
+  const handlePaymentSuccess = () => {
+    if (!clientSecret) return;
+    router.replace(
+      `/payment-success?payment_intent_client_secret=${encodeURIComponent(clientSecret)}`
+    );
   };
 
   if (!mounted) {

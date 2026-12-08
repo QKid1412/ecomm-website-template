@@ -60,13 +60,16 @@ async function main() {
     for (const index of config.indexes) {
       check(`index ${index.config.name}`, indexes.has(index.config.name!));
     }
+    for (const constraint of config.checks) {
+      check(`check ${constraint.name}`, constraints.has(constraint.name));
+    }
   }
 
   const productIds = await names(
-    sql`select id from products where id in ${seedProducts.map((p) => p.id)}`
+    sql`select id from products where id = any(${seedProducts.map((p) => p.id)})`
   );
   const categoryIds = await names(
-    sql`select id from categories where id in ${seedCategories.map((c) => c.id)}`
+    sql`select id from categories where id = any(${seedCategories.map((c) => c.id)})`
   );
   // The sample catalogue is optional (npm run db:seed) and may since have been replaced.
   console.log(

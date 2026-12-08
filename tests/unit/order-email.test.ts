@@ -41,4 +41,16 @@ describe('order emails', () => {
       assert.match(composeOrderEmail(kind, ORDER).text, /\$108\.00 (was )?refunded/, kind);
     }
   });
+
+  it('tells the customer about a refund after shipping', () => {
+    const { subject, text } = composeOrderEmail('returned', ORDER);
+    assert.equal(subject, 'Order A1B2C3D4 has been refunded');
+    assert.match(text, /refunded \$108\.00/);
+  });
+
+  it('includes the tracking number when the order ships with one', () => {
+    const text = composeOrderEmail('shipped', ORDER, { carrier: 'UPS', number: '1Z999' }).text;
+    assert.match(text, /Tracking: UPS 1Z999/);
+    assert.doesNotMatch(composeOrderEmail('shipped', ORDER).text, /Tracking/);
+  });
 });

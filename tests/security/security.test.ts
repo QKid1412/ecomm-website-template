@@ -197,7 +197,7 @@ let C: Awaited<ReturnType<typeof createUser>>;
 let ADMIN: Awaited<ReturnType<typeof createUser>>;
 const anon = new Client();
 let EXPENSIVE: string; // $100.00, stock 5 — created for this run
-let CHEAP: { id: string; cents: number }; // $20.00, stock 50 — created for this run
+let CHEAP: { id: string; cents: number }; // $20.00, stock 200 — created for this run
 let LAST_UNIT: string; // stock 1 — for the oversell race
 let CATEGORY: string;
 const createdUserIds: string[] = [];
@@ -226,7 +226,7 @@ before(async () => {
     return response.data!.product.id as string;
   };
   EXPENSIVE = await createProduct('Security Test Piece', 100, 5);
-  CHEAP = { id: await createProduct('Security Test Piece (cheap)', 20, 50), cents: 2000 };
+  CHEAP = { id: await createProduct('Security Test Piece (cheap)', 20, 200), cents: 2000 };
   LAST_UNIT = await createProduct('Security Test Piece (last unit)', 40, 1);
 
   for (const productId of [EXPENSIVE, CHEAP.id, LAST_UNIT]) {
@@ -550,11 +550,11 @@ describe('stripe webhook', () => {
     const response = await sendWebhook({
       id: 'evt_test_other',
       object: 'event',
-      type: 'charge.refunded',
-      data: { object: { id: 'ch_test' } },
+      type: 'customer.created',
+      data: { object: { id: 'cus_test' } },
     });
     assert.equal(response.status, 200);
-    assert.equal(response.data.ignored, 'charge.refunded');
+    assert.equal(response.data.ignored, 'customer.created');
   });
 
   it('ignores payments that this checkout did not create', async () => {
@@ -740,6 +740,20 @@ describe('cart', () => {
   it('merge is scoped to the signed-in shopper', async () => {
     assert.equal((await anon.json('POST', '/api/cart', { mode: 'merge', items: [] })).status, 401);
   });
+
+  it('keeps every line between 1 and 99, whatever the request says', async () => {
+    const add = (quantity: unknown, mode?: string) =>
+      G.client.json('POST', '/api/cart', { variant_id: v(CHEAP.id), quantity, mode });
+    for (const quantity of [0, -5, 100, 2 ** 31, 1.5, '3'])
+      assert.equal((await add(quantity)).status, 400, `add ${quantity}`);
+    for (const quantity of [-1, 100]) assert.equal((await add(quantity, 'set')).status, 400);
+
+    assert.equal((await add(60, 'set')).status, 200);
+    assert.equal((await add(60)).status, 200, 'an addition past 99 is capped, not an error');
+    assert.equal((await cartOf(G.client))[CHEAP.id], 99);
+    assert.equal((await add(0, 'set')).status, 200, 'setting 0 removes the line');
+    assert.equal((await cartOf(G.client))[CHEAP.id], undefined);
+  });
 });
 
 // --- Authorization
@@ -821,6 +835,21 @@ describe('authorization', () => {
     });
     assert.equal((await A.client.json('GET', '/api/me')).data!.profile.full_name, 'Security a');
     assert.equal((await B.client.json('GET', `/api/me?id=${A.id}`)).data!.user.id, B.id);
+  });
+
+  it('profile updates accept only profile fields, within their lengths', async () => {
+    const patch = (body: object) => A.client.json('PATCH', '/api/me', body);
+    assert.equal((await patch({ full_name: 'Security a', role: 'admin' })).status, 400);
+    assert.equal((await patch({ email: 'other@store.test' })).status, 400);
+    assert.equal((await patch({ city: 'x'.repeat(101) })).status, 400);
+    assert.equal((await patch({ country: 'USA' })).status, 400);
+    assert.equal((await patch({ phone: 5550101234 })).status, 400);
+
+    const saved = await patch({ city: ' Saint-Jérôme ', country: 'ca' });
+    assert.equal(saved.status, 200, JSON.stringify(saved.data));
+    assert.equal(saved.data!.profile.city, 'Saint-Jérôme');
+    assert.equal(saved.data!.profile.country, 'CA');
+    assert.equal((await A.client.json('GET', '/api/me')).data!.profile.full_name, 'Security a');
   });
 
   it('never returns password hashes', async () => {
@@ -1086,6 +1115,183 @@ describe('admin orders', () => {
     );
     assert.equal(unknown.status, 404);
     assert.equal((await setStatus(ADMIN.client, 'nope', 'shipped')).status, 404);
+  });
+
+  it('records every move with the administrator, in the same statement', async () => {
+    const { orderId, paymentIntentId } = await placeOrder(H, 1);
+    const url = `/api/admin/orders/${orderId}`;
+    const extra = await ADMIN.client.json('PATCH', url, { status: 'shipped', refund: 5 });
+    assert.equal(extra.status, 400, 'unknown fields are refused');
+
+    assert.equal((await setStatus(ADMIN.client, orderId, 'shipped')).status, 200);
+    assert.equal((await setStatus(ADMIN.client, orderId, 'delivered')).status, 200);
+    const [order] =
+      await sql`select shipped_at, delivered_at, refunded_cents from orders where id = ${orderId}`;
+    assert.ok(order.shipped_at && order.delivered_at, 'shipment dates are stamped');
+    assert.equal(order.refunded_cents, 0);
+
+    const { orderId: cancelledId } = await placeOrder(H, 1);
+    assert.equal((await setStatus(ADMIN.client, cancelledId, 'cancelled')).status, 200);
+
+    const events = await sql`
+      select entity_id, action, actor_id, actor_email, changes from admin_events
+      where entity_type = 'order' and entity_id in (${orderId}, ${cancelledId})
+      order by created_at`;
+    assert.deepEqual(
+      events.map((event) => [event.entity_id === orderId ? 'a' : 'b', event.action]),
+      [
+        ['a', 'order.ship'],
+        ['a', 'order.deliver'],
+        ['b', 'order.cancel'],
+        ['b', 'order.refund'],
+      ]
+    );
+    for (const event of events) {
+      assert.equal(event.actor_id, ADMIN.id);
+      assert.equal(event.actor_email, ADMIN.email);
+    }
+    assert.deepEqual(events[0].changes.status, ['processing', 'shipped']);
+    const [cancelled] =
+      await sql`select refunded_cents, round(total * 100)::int as total from orders where id = ${cancelledId}`;
+    assert.equal(cancelled.refunded_cents, cancelled.total, 'the refunded amount is recorded');
+    assert.ok(paymentIntentId);
+  });
+});
+
+// --- Refunds made in Stripe (charge.refunded)
+
+const refundedEvent = (chargeId: string) => ({
+  id: `evt_test_${randomBytes(8).toString('hex')}`,
+  object: 'event',
+  type: 'charge.refunded',
+  data: { object: { id: chargeId, object: 'charge' } },
+});
+
+const chargeOf = async (paymentIntentId: string) =>
+  (await stripe.paymentIntents.retrieve(paymentIntentId)).latest_charge as string;
+
+describe('refunds made in Stripe', () => {
+  let R: Awaited<ReturnType<typeof createUser>>;
+
+  before(async () => {
+    R = await createUser('refunds');
+    createdUserIds.push(R.id);
+  });
+
+  const orderRow = async (orderId: string) =>
+    (
+      await sql`select status, refunded_cents, payment_info->>'refund_id' as refund_id from orders where id = ${orderId}`
+    )[0];
+  const orderEvents = async (orderId: string) =>
+    (
+      await sql`select action, actor_email from admin_events where entity_id = ${orderId} order by created_at`
+    ).map((event) => [event.action, event.actor_email]);
+
+  it('ignores refunds of charges Stripe does not know', async () => {
+    const response = await sendWebhook(refundedEvent('ch_000000000000000000000000'));
+    assert.equal(response.status, 200);
+    assert.equal(response.data.outcome, 'not a payment from this store');
+  });
+
+  it('a mis-signed refund event changes nothing', async () => {
+    const { orderId, paymentIntentId } = await placeOrder(R, 1);
+    const response = await sendWebhook(refundedEvent(await chargeOf(paymentIntentId)), false);
+    assert.equal(response.status, 400);
+    assert.equal((await orderRow(orderId)).status, 'processing');
+  });
+
+  it('an event for a charge that was not refunded changes nothing', async () => {
+    const { orderId, paymentIntentId } = await placeOrder(R, 1);
+    const response = await sendWebhook(refundedEvent(await chargeOf(paymentIntentId)));
+    assert.equal(response.data.outcome, 'nothing refunded');
+    assert.deepEqual(await orderEvents(orderId), []);
+  });
+
+  it('a full refund cancels a processing order, restocks and records it once', async () => {
+    const before = await stockOf(CHEAP.id);
+    const { orderId, paymentIntentId } = await placeOrder(R, 2);
+    const refund = await stripe.refunds.create({ payment_intent: paymentIntentId });
+    const charge = await chargeOf(paymentIntentId);
+
+    const first = await sendWebhook(refundedEvent(charge));
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.equal(first.data.outcome, 'order cancelled');
+    const again = await sendWebhook(refundedEvent(charge));
+    assert.equal(again.data.outcome, 'refund already recorded');
+
+    const row = await orderRow(orderId);
+    assert.equal(row.status, 'cancelled');
+    assert.equal(row.refund_id, refund.id);
+    assert.equal(row.refunded_cents, 2 * CHEAP.cents + 800);
+    assert.equal(await stockOf(CHEAP.id), before, 'restocked exactly once');
+    assert.deepEqual(await orderEvents(orderId), [
+      ['order.cancel', 'stripe'],
+      ['order.refund', 'stripe'],
+    ]);
+    const ref = orderId.slice(0, 8).toUpperCase();
+    const subjects = (await emailsTo(R.email, orderId, { atLeast: 2 })).map((e) => e.subject);
+    assert.deepEqual(subjects, [`Your order ${ref}`, `Order ${ref} was cancelled`]);
+  });
+
+  it('a full refund after shipping marks the order refunded without restocking', async () => {
+    const { orderId, paymentIntentId } = await placeOrder(R, 1);
+    assert.equal((await setStatus(ADMIN.client, orderId, 'shipped')).status, 200);
+    const shippedStock = await stockOf(CHEAP.id);
+    await stripe.refunds.create({ payment_intent: paymentIntentId });
+
+    const response = await sendWebhook(refundedEvent(await chargeOf(paymentIntentId)));
+    assert.equal(response.data.outcome, 'order refunded');
+    assert.equal((await orderRow(orderId)).status, 'refunded');
+    assert.equal(await stockOf(CHEAP.id), shippedStock, 'returns are restocked by hand');
+    assert.deepEqual((await orderEvents(orderId)).slice(1), [
+      ['order.return', 'stripe'],
+      ['order.refund', 'stripe'],
+    ]);
+    const emails = await emailsTo(R.email, orderId, { atLeast: 2 });
+    assert.match(emails.at(-1)!.subject, /has been refunded$/);
+  });
+
+  it('a partial refund is recorded once and leaves the status alone', async () => {
+    const { orderId, paymentIntentId } = await placeOrder(R, 1);
+    await stripe.refunds.create({ payment_intent: paymentIntentId, amount: 500 });
+    const charge = await chargeOf(paymentIntentId);
+    const first = await sendWebhook(refundedEvent(charge));
+    assert.equal(first.data.outcome, 'partial refund noted');
+    const again = await sendWebhook(refundedEvent(charge));
+    assert.equal(again.data.outcome, 'partial refund already noted');
+
+    const row = await orderRow(orderId);
+    assert.equal(row.status, 'processing');
+    assert.equal(row.refund_id, null);
+    assert.equal(row.refunded_cents, 500);
+    assert.deepEqual(await orderEvents(orderId), [['order.partial_refund', 'stripe']]);
+
+    // The rest refunded later: the order then counts as refunded in full.
+    await stripe.refunds.create({ payment_intent: paymentIntentId });
+    const rest = await sendWebhook(refundedEvent(charge));
+    assert.equal(rest.data.outcome, 'order cancelled');
+    assert.equal((await orderRow(orderId)).refunded_cents, CHEAP.cents + 800);
+  });
+
+  it('a payment refunded before it was recorded never becomes an order', async () => {
+    const before = await stockOf(CHEAP.id);
+    const intent = await R.client.json('POST', '/api/create-payment-intent', {
+      shipping_address: SHIPPING,
+      items: [{ variant_id: v(CHEAP.id), quantity: 1 }],
+    });
+    const id = piId(intent.data!.clientSecret);
+    await pay(id);
+    await stripe.refunds.create({ payment_intent: id });
+
+    const browser = await R.client.json('POST', '/api/orders', { payment_intent_id: id });
+    assert.equal(browser.status, 409);
+    assert.equal(browser.data!.code, 'PAYMENT_REFUNDED');
+    const webhook = await sendWebhook(succeededEvent(id, { userId: R.id }));
+    assert.equal(webhook.data.outcome, 'PAYMENT_REFUNDED');
+    const [count] =
+      await sql`select count(*)::int as n from orders where stripe_payment_intent_id = ${id}`;
+    assert.equal(count.n, 0);
+    assert.equal(await stockOf(CHEAP.id), before);
   });
 });
 

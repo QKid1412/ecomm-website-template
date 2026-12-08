@@ -128,7 +128,11 @@ export async function addCartItem(
     .values({ userId, ...line, quantity })
     .onConflictDoUpdate({
       target: [cartItems.userId, cartItems.variantId],
-      set: { quantity: sql`cart_items.quantity + excluded.quantity`, updatedAt: new Date() },
+      // Capped like a checkout line (the CHECK allows 1–99).
+      set: {
+        quantity: sql`least(cart_items.quantity + excluded.quantity, 99)`,
+        updatedAt: new Date(),
+      },
     });
 }
 

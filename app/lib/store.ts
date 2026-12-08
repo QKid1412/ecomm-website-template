@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
+import { MAX_QUANTITY_PER_LINE } from './checkout/payment';
 import type { Category, Product, ProductVariant } from './types';
 import { defaultVariant } from './variants';
 
@@ -29,7 +30,10 @@ interface StoreState {
   products: Product[];
   isLoading: boolean;
   wishlist: WishlistItem[];
-  addToCart: (product: Product, variant: ProductVariant) => Promise<void>;
+  /** Adds up to `quantity`, never beyond the variant's stock; returns how many were added. */
+  addToCart: (product: Product, variant: ProductVariant, quantity?: number) => number;
+  /** Re-reads prices and stock for every line (server copy when signed in, else the catalogue). */
+  refreshCart: (signedIn: boolean) => Promise<void>;
   removeFromCart: (variantId: string) => Promise<void>;
   updateQuantity: (variantId: string, quantity: number) => Promise<void>;
   clearCart: () => Promise<void>;
@@ -106,19 +110,50 @@ export const useStore = create<StoreState>()(
       isLoading: false,
       wishlist: [],
 
-      addToCart: async (product, variant) => {
+      addToCart: (product, variant, quantity = 1) => {
         const { cart } = get();
         const existing = cart.find((item) => item.variant.id === variant.id);
+        const current = existing?.quantity ?? 0;
+        const limit = Math.min(Math.max(variant.stock, 0), MAX_QUANTITY_PER_LINE);
+        const next = Math.min(current + Math.max(quantity, 0), limit);
+        if (next <= current) return 0;
 
         set({
           cart: existing
             ? cart.map((item) =>
-                item.variant.id === variant.id ? { ...item, quantity: item.quantity + 1 } : item
+                item.variant.id === variant.id ? { product, variant, quantity: next } : item
               )
-            : [...cart, { product, variant, quantity: 1 }],
+            : [...cart, { product, variant, quantity: next }],
         });
 
-        syncCart({ variant_id: variant.id, quantity: 1 });
+        // Absolute, so the server copy cannot drift from the local one.
+        syncCart({ variant_id: variant.id, quantity: next, mode: 'set' });
+        return next - current;
+      },
+
+      refreshCart: async (signedIn) => {
+        if (signedIn) return get().fetchCart();
+        try {
+          const response = await fetch('/api/catalogue', { cache: 'no-store' });
+          if (!response.ok) return;
+          const { products } = (await response.json()) as { products: Product[] };
+          const current = new Map(
+            products.flatMap((product) =>
+              product.variants.map((variant) => [variant.id, { product, variant }] as const)
+            )
+          );
+          set({
+            cart: get().cart.map((item) => {
+              const fresh = current.get(item.variant.id);
+              // A variant no longer on sale stays visible, marked unavailable (stock 0).
+              return fresh
+                ? { ...item, ...fresh }
+                : { ...item, variant: { ...item.variant, stock: 0 } };
+            }),
+          });
+        } catch {
+          /* Keep the bag as it is; checkout re-prices everything on the server anyway. */
+        }
       },
 
       removeFromCart: async (variantId) => {

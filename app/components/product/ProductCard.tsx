@@ -56,8 +56,11 @@ export function ProductCard({
 
   const handleQuickAdd = () => {
     if (!quickVariant) return;
-    addToCart(product, quickVariant);
-    toast.success(`${product.name} added to your bag`);
+    if (addToCart(product, quickVariant) === 0) {
+      toast.error(`Your bag already holds all ${quickVariant.stock} available`);
+    } else {
+      toast.success(`${product.name} added to your bag`);
+    }
     openCart();
   };
 
