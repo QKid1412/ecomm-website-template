@@ -4,8 +4,17 @@ import type { Tracking } from '../tracking';
 
 /** Customer emails for an order's milestones. Pure: the caller loads the order and sends. */
 
-/** refunded: sold out at payment · returned: refunded in full after it shipped. */
-export type OrderEmailKind = 'confirmed' | 'shipped' | 'cancelled' | 'refunded' | 'returned';
+/**
+ * refunded: sold out at payment · returned: refunded in full after it shipped · tracking: new or
+ * corrected tracking for an order that has already shipped.
+ */
+export type OrderEmailKind =
+  | 'confirmed'
+  | 'shipped'
+  | 'tracking'
+  | 'cancelled'
+  | 'refunded'
+  | 'returned';
 
 interface EmailOrder {
   id: string;
@@ -52,6 +61,13 @@ export function composeOrderEmail(
       return {
         subject: `Order ${ref} is on its way`,
         text: `Your order has shipped.\n\n${lines}\n\n${shipment}Your order: ${link}`,
+      };
+    case 'tracking':
+      return {
+        subject: `Tracking for order ${ref}`,
+        text: `Here is the tracking for your order.
+
+${shipment}Your order: ${link}`,
       };
     case 'cancelled':
       return {

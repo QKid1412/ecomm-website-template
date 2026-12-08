@@ -1,4 +1,5 @@
 import type { Result } from './checkout/payment';
+import type { FieldErrors, Parsed } from './validation';
 
 /** Throw from anywhere inside a `route()` to answer `{ error, ...extra }` with this status. */
 export class HttpError extends Error {
@@ -37,6 +38,16 @@ export async function readBody(request: Request): Promise<Record<string, unknown
     throw new HttpError(400, 'Expected a JSON object');
   }
   return body as Record<string, unknown>;
+}
+
+/** Errors by field, the shape every studio form shows beside its inputs. */
+export const fieldErrors = (fields: FieldErrors, status = 400) =>
+  new HttpError(status, 'Some fields need attention', { fields });
+
+/** The parsed value, or a 400 with the errors by field. */
+export function valid<T>(parsed: Parsed<T>): T {
+  if (!parsed.ok) throw fieldErrors(parsed.errors);
+  return parsed.value;
 }
 
 export function unwrap<T>(result: Result<T>): T {

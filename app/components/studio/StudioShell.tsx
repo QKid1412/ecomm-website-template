@@ -4,9 +4,11 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
+  Boxes,
   ExternalLink,
   FolderTree,
   LayoutGrid,
+  Mail,
   Menu,
   Package,
   Settings,
@@ -22,9 +24,11 @@ import { cn } from '@/app/lib/utils';
 const NAV = [
   { href: '/admin', label: 'Overview', icon: LayoutGrid, exact: true },
   { href: '/admin/products', label: 'Products', icon: Package },
+  { href: '/admin/inventory', label: 'Inventory', icon: Boxes },
   { href: '/admin/categories', label: 'Collections', icon: FolderTree },
   { href: '/admin/orders', label: 'Orders', icon: ShoppingBag },
   { href: '/admin/discounts', label: 'Discounts', icon: Tag },
+  { href: '/admin/messages', label: 'Messages', icon: Mail },
   { href: '/admin/settings', label: 'Settings', icon: Settings },
 ];
 

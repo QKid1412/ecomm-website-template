@@ -53,4 +53,13 @@ describe('order emails', () => {
     assert.match(text, /Tracking: UPS 1Z999/);
     assert.doesNotMatch(composeOrderEmail('shipped', ORDER).text, /Tracking/);
   });
+
+  it('sends corrected tracking on its own', () => {
+    const { subject, text } = composeOrderEmail('tracking', ORDER, {
+      carrier: null,
+      number: 'AB1234',
+    });
+    assert.equal(subject, 'Tracking for order A1B2C3D4');
+    assert.match(text, /Tracking: AB1234/);
+  });
 });

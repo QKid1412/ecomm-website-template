@@ -1,4 +1,7 @@
-/** The order lifecycle, shared by server and UI. `refunded` is set only at fulfilment. */
+/**
+ * The order lifecycle, shared by server and UI. `refunded` means the payment was returned without
+ * a cancellation: at fulfilment (a product sold out), after shipping (a return), or from Stripe.
+ */
 export const ORDER_STATUSES = [
   'processing',
   'shipped',
@@ -8,11 +11,14 @@ export const ORDER_STATUSES = [
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
-/** Where an administrator may move an order from each status. Cancelling refunds and restocks. */
+/**
+ * Where an administrator may move an order from each status. Cancelling (before shipping) refunds
+ * and restocks; refunding a shipped order refunds only: returned products are restocked by hand.
+ */
 export const NEXT_STATUSES: Record<OrderStatus, readonly OrderStatus[]> = {
   processing: ['shipped', 'cancelled'],
-  shipped: ['delivered'],
-  delivered: [],
+  shipped: ['delivered', 'refunded'],
+  delivered: ['refunded'],
   cancelled: [],
   refunded: [],
 };

@@ -99,8 +99,11 @@ class Client {
   }
 
   /** A page request (not JSON), without following redirects. */
-  async page(path: string) {
-    const response = await fetch(BASE + path, { redirect: 'manual', headers: this.headers() });
+  async page(path: string, extraHeaders: Record<string, string> = {}) {
+    const response = await fetch(BASE + path, {
+      redirect: 'manual',
+      headers: this.headers(extraHeaders),
+    });
     this.store(response);
     return response;
   }
@@ -1293,6 +1296,76 @@ describe('refunds made in Stripe', () => {
     assert.equal(count.n, 0);
     assert.equal(await stockOf(CHEAP.id), before);
   });
+
+  it('refunds a shipped order in full with a reason, without restocking, once', async () => {
+    const { orderId, paymentIntentId } = await placeOrder(R, 1);
+    assert.equal((await setStatus(ADMIN.client, orderId, 'shipped')).status, 200);
+    const stockShipped = await stockOf(CHEAP.id);
+    const refundBody = { status: 'refunded', reason: 'Arrived damaged' };
+    const url = `/api/admin/orders/${orderId}`;
+
+    const noReason = await setStatus(ADMIN.client, orderId, 'refunded');
+    assert.equal(noReason.status, 400);
+    assert.ok(noReason.data!.fields.reason);
+    assert.equal((await R.client.json('PATCH', url, refundBody)).status, 403);
+
+    const refunded = await ADMIN.client.json('PATCH', url, refundBody);
+    assert.equal(refunded.status, 200, JSON.stringify(refunded.data));
+    assert.equal((await ADMIN.client.json('PATCH', url, refundBody)).status, 409, 'once');
+
+    const row = await orderRow(orderId);
+    assert.equal(row.status, 'refunded');
+    assert.equal(row.refunded_cents, CHEAP.cents + 800);
+    assert.equal(await stockOf(CHEAP.id), stockShipped, 'returns are restocked by hand');
+    const refunds = await stripe.refunds.list({ payment_intent: paymentIntentId });
+    assert.equal(refunds.data.length, 1);
+    assert.equal(refunds.data[0].amount, CHEAP.cents + 800);
+    const [returned] =
+      await sql`select reason from admin_events where entity_id = ${orderId} and action = 'order.return'`;
+    assert.equal(returned.reason, 'Arrived damaged');
+
+    // Stripe's echo of the studio's own refund changes nothing.
+    const echo = await sendWebhook(refundedEvent(await chargeOf(paymentIntentId)));
+    assert.equal(echo.data.outcome, 'refund already recorded');
+  });
+
+  it('tracking is changed only by an admin, only once shipped, and reaches the customer', async () => {
+    const { orderId } = await placeOrder(R, 1);
+    const url = `/api/admin/orders/${orderId}/tracking`;
+    const body = { carrier: 'UPS', tracking_number: '1Z999AA10123456784', notify: false };
+
+    assert.equal((await anon.json('POST', url, body)).status, 401);
+    assert.equal((await R.client.json('POST', url, body)).status, 403);
+    assert.equal((await ADMIN.client.json('POST', url, body)).status, 409, 'not shipped yet');
+    const bad = await ADMIN.client.json('POST', url, { tracking_number: '<script>' });
+    assert.equal(bad.status, 400);
+    const extra = await ADMIN.client.json('POST', url, { ...body, status: 'delivered' });
+    assert.equal(extra.status, 400);
+
+    const shipped = await ADMIN.client.json('PATCH', `/api/admin/orders/${orderId}`, {
+      status: 'shipped',
+      carrier: 'USPS',
+      tracking_number: '9400100000000000000000',
+      notify: false,
+    });
+    assert.equal(shipped.status, 200);
+    const [stamped] =
+      await sql`select carrier, tracking_number, shipped_at from orders where id = ${orderId}`;
+    assert.equal(stamped.carrier, 'USPS');
+    assert.equal(stamped.tracking_number, '9400100000000000000000');
+    assert.ok(stamped.shipped_at);
+
+    assert.equal((await ADMIN.client.json('POST', url, body)).status, 201);
+    const seen = await R.client.json('GET', `/api/orders/${orderId}`);
+    assert.equal(seen.status, 200);
+    assert.deepEqual(seen.data!.order.tracking, { carrier: 'UPS', number: '1Z999AA10123456784' });
+    const [corrected] = await sql`
+      select actor_id, changes from admin_events
+      where entity_id = ${orderId} and action = 'order.tracking'`;
+    assert.equal(corrected.actor_id, ADMIN.id);
+    assert.equal(corrected.changes.previous, 'USPS 9400100000000000000000');
+    assert.equal(corrected.changes.notified, false);
+  });
 });
 
 // --- Back-in-stock alerts
@@ -1577,6 +1650,76 @@ describe('studio access', () => {
     garbage.jar.set('authjs.session-token', 'eyJhbGciOiJub25lIn0.eyJyb2xlIjoiYWRtaW4ifQ.');
     assert.equal((await garbage.json('POST', '/api/admin/products', {})).status, 401);
     assert.equal((await garbage.page('/admin')).status, 307);
+  });
+
+  it('tells a signed-in customer the studio is not for them, still as a 404', async () => {
+    const response = await B.client.page('/admin/orders');
+    assert.equal(response.status, 404);
+    assert.match(await response.text(), /The studio is for the .+ team/);
+    const visitor = await anon.page('/no-such-page');
+    assert.equal(visitor.status, 404);
+    assert.doesNotMatch(await visitor.text(), /The studio is for/);
+    // The path header the 404 relies on is always set by the middleware, never taken from the browser.
+    const forged = await B.client.page('/no-such-page', { 'x-store-path': '/admin' });
+    assert.equal(forged.status, 404);
+    assert.doesNotMatch(await forged.text(), /The studio is for/);
+  });
+
+  it('contact messages: only administrators read or mark them, each change logged once', async () => {
+    const [message] = await sql`
+      insert into contact_messages (name, email, message)
+      values ('Sec Inbox', ${`inbox-${RUN}@store.test`}, 'A question about sizing, please.')
+      returning id`;
+    const [signup] = await sql`
+      insert into contact_messages (kind, name, email, message)
+      values ('newsletter', 'Newsletter signup', ${`news-${RUN}@store.test`}, 'Newsletter signup')
+      returning id`;
+    try {
+      const url = `/api/admin/messages/${message.id}`;
+      assert.equal((await anon.json('PATCH', url, { handled: true })).status, 401);
+      assert.equal((await B.client.json('PATCH', url, { handled: true })).status, 403);
+      assert.equal((await ADMIN.client.json('PATCH', url, { handled: 'yes' })).status, 400);
+      assert.equal(
+        (await ADMIN.client.json('PATCH', url, { handled: true, note: 'x' })).status,
+        400,
+        'unknown fields are refused'
+      );
+      assert.equal(
+        (await ADMIN.client.json('PATCH', `/api/admin/messages/${randomUUID()}`, { handled: true }))
+          .status,
+        404
+      );
+      assert.equal(
+        (await ADMIN.client.json('PATCH', `/api/admin/messages/${signup.id}`, { handled: true }))
+          .status,
+        404,
+        'newsletter sign-ups are not inbox messages'
+      );
+
+      assert.equal((await ADMIN.client.json('PATCH', url, { handled: true })).status, 200);
+      assert.equal((await ADMIN.client.json('PATCH', url, { handled: true })).status, 200);
+      assert.equal((await ADMIN.client.json('PATCH', url, { handled: false })).status, 200);
+      const events = await sql`
+        select action, actor_id from admin_events where entity_id = ${message.id} order by created_at`;
+      assert.deepEqual(
+        events.map((event) => event.action),
+        ['contact.handled', 'contact.reopened'],
+        'repeating a state records nothing'
+      );
+      assert.ok(events.every((event) => event.actor_id === ADMIN.id));
+
+      const page = await ADMIN.client.page('/admin/messages');
+      assert.equal(page.status, 200);
+      const inbox = await page.text();
+      assert.match(inbox, /A question about sizing/);
+      assert.ok(!inbox.includes(`news-${RUN}@store.test`), 'sign-ups have their own tab');
+      const signups = await (await ADMIN.client.page('/admin/messages?show=newsletter')).text();
+      assert.ok(signups.includes(`news-${RUN}@store.test`));
+      assert.equal((await B.client.page('/admin/messages')).status, 404);
+    } finally {
+      await sql`delete from admin_events where entity_id in (${message.id}, ${signup.id})`;
+      await sql`delete from contact_messages where id in (${message.id}, ${signup.id})`;
+    }
   });
 
   it('a signed-out (revoked) administrator session loses the studio at once', async () => {
@@ -2425,6 +2568,309 @@ describe('discount codes', () => {
     const rows =
       await sql`select count(*)::int as n from orders where stripe_payment_intent_id = ${id}`;
     assert.equal(rows[0].n, 0);
+  });
+});
+
+// --- Studio order detail, fulfilment and inventory
+
+/**
+ * These suites act as another administrator: the admin write limit (60 a minute) is per account,
+ * and the earlier studio suites have already spent much of the other accounts' allowance.
+ */
+let fulfilAdmin: Awaited<ReturnType<typeof createUser>>;
+before(async () => {
+  fulfilAdmin = await createUser('fulfil-admin');
+  createdUserIds.push(fulfilAdmin.id);
+  await sql`insert into user_roles (user_id, role_id) select ${fulfilAdmin.id}, id from roles where name = 'admin'`;
+});
+
+describe('studio order fulfilment', () => {
+  let buyer: Awaited<ReturnType<typeof createUser>>;
+  const patch = (client: Client, id: string, body: unknown) =>
+    client.json('PATCH', `/api/admin/orders/${id}`, body);
+  const note = (client: Client, id: string, body: unknown) =>
+    client.json('POST', `/api/admin/orders/${id}/notes`, body);
+  const eventsFor = (orderId: string) =>
+    sql`select action, changes, reason, actor_id from admin_events
+        where entity_type = 'order' and entity_id = ${orderId} order by created_at`;
+  const statusOf = async (orderId: string) =>
+    (await sql`select status from orders where id = ${orderId}`)[0].status as string;
+  const html = async (client: Client, path: string) => {
+    const response = await client.page(path);
+    return { status: response.status, text: await response.text() };
+  };
+
+  before(async () => {
+    buyer = await createUser('fulfil-buyer');
+    createdUserIds.push(buyer.id);
+  });
+
+  it('is closed to visitors and customers, including the order’s own buyer', async () => {
+    const { orderId } = await placeOrder(buyer, 1);
+    for (const client of [anon, B.client, buyer.client]) {
+      const expected = client === anon ? 401 : 403;
+      assert.equal((await patch(client, orderId, { status: 'shipped' })).status, expected);
+      assert.equal((await note(client, orderId, { note: 'x' })).status, expected);
+      for (const path of [
+        `/admin/orders/${orderId}`,
+        '/admin/orders',
+        '/admin/inventory',
+        '/admin/messages',
+      ]) {
+        const page = await client.page(path);
+        assert.equal(page.status, client === anon ? 307 : 404, path);
+      }
+    }
+    assert.equal(await statusOf(orderId), 'processing');
+    assert.equal((await eventsFor(orderId)).length, 0);
+  });
+
+  it('shows an order to administrators; unknown and malformed ids are not found', async () => {
+    const { orderId } = await placeOrder(buyer, 1);
+    const page = await html(fulfilAdmin.client, `/admin/orders/${orderId}`);
+    assert.equal(page.status, 200);
+    assert.ok(page.text.includes(`Order ${orderId.slice(0, 8).toUpperCase()}`));
+    assert.ok(page.text.includes(`Security Test Piece (cheap) ${RUN}`), 'the items as bought');
+
+    assert.equal((await fulfilAdmin.client.page(`/admin/orders/${randomUUID()}`)).status, 404);
+    assert.equal((await fulfilAdmin.client.page('/admin/orders/nope')).status, 404);
+    assert.equal((await note(fulfilAdmin.client, randomUUID(), { note: 'x' })).status, 404);
+    assert.equal((await note(fulfilAdmin.client, 'nope', { note: 'x' })).status, 404);
+    assert.equal(
+      (await patch(fulfilAdmin.client, randomUUID(), { status: 'shipped' })).status,
+      404
+    );
+  });
+
+  it('finds orders by number, email or name, and pages through them', async () => {
+    const { orderId } = await placeOrder(buyer, 1);
+    const ref = orderId.slice(0, 8).toUpperCase();
+    for (const q of [ref, `#${ref.toLowerCase()}`, buyer.email]) {
+      const page = await html(
+        fulfilAdmin.client,
+        `/admin/orders?status=all&q=${encodeURIComponent(q)}`
+      );
+      assert.equal(page.status, 200, q);
+      assert.ok(page.text.includes(ref), q);
+    }
+    const none = await html(
+      fulfilAdmin.client,
+      `/admin/orders?status=all&q=${encodeURIComponent('%')}`
+    );
+    assert.ok(!none.text.includes(ref), 'search text is literal');
+    assert.equal((await fulfilAdmin.client.page('/admin/orders?status=bogus&page=-3')).status, 200);
+  });
+
+  it('ships with tracking, emails it to the customer and records who did it', async () => {
+    const since = Date.now();
+    const { orderId } = await placeOrder(buyer, 1);
+    const tracking = `JD${randomInt(10 ** 9, 10 ** 10)}`;
+    const shipped = await patch(fulfilAdmin.client, orderId, {
+      status: 'shipped',
+      carrier: 'DHL',
+      tracking_number: tracking,
+    });
+    assert.equal(shipped.status, 200, JSON.stringify(shipped.data));
+    assert.equal(await statusOf(orderId), 'shipped');
+
+    const [event] = await eventsFor(orderId);
+    assert.equal(event.action, 'order.ship');
+    assert.equal(event.actor_id, fulfilAdmin.id);
+    assert.deepEqual(event.changes, {
+      status: ['processing', 'shipped'],
+      carrier: 'DHL',
+      tracking_number: tracking,
+      notified: true,
+    });
+
+    const emails = await emailsTo(buyer.email, `Tracking: DHL ${tracking}`, { since });
+    assert.equal(emails.length, 1);
+    assert.equal(emails[0].subject, `Order ${orderId.slice(0, 8).toUpperCase()} is on its way`);
+    assert.ok((await html(fulfilAdmin.client, `/admin/orders/${orderId}`)).text.includes(tracking));
+
+    assert.equal((await patch(fulfilAdmin.client, orderId, { status: 'delivered' })).status, 200);
+    assert.deepEqual(
+      (await eventsFor(orderId)).map((row) => row.action),
+      ['order.ship', 'order.deliver']
+    );
+  });
+
+  it('can ship without emailing the customer', async () => {
+    const since = Date.now();
+    const { orderId } = await placeOrder(buyer, 1);
+    assert.equal(
+      (await patch(fulfilAdmin.client, orderId, { status: 'shipped', notify: false })).status,
+      200
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1500)); // emails go out after the response
+    const ref = orderId.slice(0, 8).toUpperCase();
+    const all = await emailsTo(buyer.email, orderId, { since }); // the confirmation, at least
+    assert.ok(all.length >= 1);
+    assert.ok(!all.some((email) => email.subject === `Order ${ref} is on its way`));
+    const [event] = await eventsFor(orderId);
+    assert.equal(event.changes.notified, false);
+  });
+
+  it('refuses invalid changes field by field and changes nothing', async () => {
+    const stock = await stockOf(CHEAP.id);
+    const { orderId } = await placeOrder(buyer, 1);
+    const cases: [unknown, string][] = [
+      [{ status: 'shipped', tracking_number: '<script>' }, 'tracking_number'],
+      [{ status: 'shipped', carrier: 'DHL' }, 'tracking_number'],
+      [{ status: 'cancelled', tracking_number: 'AB123456' }, 'tracking_number'],
+      [{ status: 'shipped', paid: false }, '_'],
+      [{ status: 'shipped', notify: 'yes' }, 'notify'],
+      [{ status: 'cancelled', reason: 'x'.repeat(201) }, 'reason'],
+      [{ status: 'completed' }, 'status'],
+    ];
+    for (const [body, field] of cases) {
+      const response = await patch(fulfilAdmin.client, orderId, body);
+      assert.equal(response.status, 400, JSON.stringify(body));
+      assert.ok(response.data!.fields?.[field], `${JSON.stringify(body)} → ${field}`);
+    }
+    assert.equal((await patch(fulfilAdmin.client, orderId, ['shipped'])).status, 400);
+    assert.equal(await statusOf(orderId), 'processing');
+    assert.equal((await eventsFor(orderId)).length, 0);
+    assert.equal(await stockOf(CHEAP.id), stock - 1, 'only the purchase took stock');
+  });
+
+  it('cancels with a reason: restocks and refunds once, records both; a retry adds nothing', async () => {
+    const stock = await stockOf(CHEAP.id);
+    const { orderId, paymentIntentId } = await placeOrder(buyer, 2);
+    const reason = 'Customer asked to cancel';
+    assert.equal(
+      (await patch(fulfilAdmin.client, orderId, { status: 'cancelled', reason })).status,
+      200
+    );
+    assert.equal((await patch(fulfilAdmin.client, orderId, { status: 'cancelled' })).status, 200);
+    assert.equal(await stockOf(CHEAP.id), stock, 'restocked exactly once');
+
+    const refunds = await stripe.refunds.list({ payment_intent: paymentIntentId });
+    assert.equal(refunds.data.length, 1);
+    const events = await eventsFor(orderId);
+    assert.deepEqual(
+      events.map((row) => row.action),
+      ['order.cancel', 'order.refund']
+    );
+    assert.equal(events[0].reason, reason);
+    assert.deepEqual(events[0].changes, { status: ['processing', 'cancelled'] });
+    assert.equal(events[1].changes.refund_id, refunds.data[0].id);
+    assert.equal(events[1].changes.amount, (2 * CHEAP.cents + 800) / 100);
+    assert.ok(events.every((row) => row.actor_id === fulfilAdmin.id));
+  });
+
+  it('moves an order once when the same change is sent concurrently', async () => {
+    const { orderId } = await placeOrder(buyer, 1);
+    const results = await Promise.all(
+      [1, 2, 3].map(() => patch(fulfilAdmin.client, orderId, { status: 'shipped' }))
+    );
+    assert.deepEqual(results.map((result) => result.status).sort(), [200, 409, 409]);
+    assert.equal((await eventsFor(orderId)).length, 1);
+  });
+
+  it('keeps internal notes in the history, validated and hidden from the customer', async () => {
+    const { orderId } = await placeOrder(buyer, 1);
+    const empty = await note(fulfilAdmin.client, orderId, { note: '   ' });
+    assert.equal(empty.status, 400);
+    assert.ok(empty.data!.fields.note);
+    const extra = await note(fulfilAdmin.client, orderId, { note: 'ok', public: true });
+    assert.equal(extra.status, 400);
+    assert.ok(extra.data!.fields._);
+    assert.equal((await note(fulfilAdmin.client, orderId, { note: 'x'.repeat(1001) })).status, 400);
+
+    const text = `Gift wrap ${RUN} <b>fragile</b>`;
+    assert.equal((await note(fulfilAdmin.client, orderId, { note: text })).status, 201);
+    const [event] = await eventsFor(orderId);
+    assert.equal(event.action, 'order.note');
+    assert.equal(event.changes.note, text);
+
+    const page = await html(fulfilAdmin.client, `/admin/orders/${orderId}`);
+    assert.ok(page.text.includes(`Gift wrap ${RUN}`));
+    assert.ok(!page.text.includes('<b>fragile</b>'), 'notes are shown as text');
+    const own = await buyer.client.json('GET', `/api/orders/${orderId}`);
+    assert.equal(own.status, 200);
+    assert.ok(!JSON.stringify(own.data).includes(`Gift wrap ${RUN}`));
+    assert.equal(await statusOf(orderId), 'processing', 'a note changes nothing else');
+  });
+});
+
+describe('studio inventory', () => {
+  let product: string;
+  // INV-: the products suite already uses SEC-<run>-…, and SKUs are unique.
+  const sku = (size: number) => `INV-${RUN}-${size}`.toUpperCase();
+  const variants: Record<number, string> = {};
+  const page = async (query: string) => {
+    const response = await fulfilAdmin.client.page(`/admin/inventory${query}`);
+    assert.equal(response.status, 200, query);
+    return response.text();
+  };
+
+  before(async () => {
+    product = randomUUID();
+    testProductIds.push(product);
+    await sql`insert into products (id, name, slug, imageurl, category_id, status, option1_name)
+              values (${product}, ${`Sec Inventory ${RUN}`}, ${`sec-${RUN}-inventory`},
+                      '', ${CATEGORY}, 'active', 'Size')`;
+    // 40 sold out, 45 low, 50 plenty, 55 retired.
+    for (const [size, stock, active] of [
+      [40, 0, true],
+      [45, 3, true],
+      [50, 30, true],
+      [55, 9, false],
+    ] as const) {
+      const [row] = await sql`
+        insert into product_variants (product_id, option1_value, sku, price, stock, is_active, position)
+        values (${product}, ${String(size)}, ${sku(size)}, 25, ${stock}, ${active}, ${size})
+        returning id`;
+      variants[size] = row.id;
+    }
+  });
+
+  it('lists the variants customers can buy, filtered by stock and searched by SKU', async () => {
+    const q = `?q=${encodeURIComponent(`INV-${RUN}`)}`;
+    const onSale = await page(q);
+    for (const size of [40, 45, 50]) assert.ok(onSale.includes(sku(size)), `${size}`);
+    assert.ok(!onSale.includes(sku(55)), 'retired variants are hidden by default');
+    assert.ok((await page(`${q}&show=all`)).includes(sku(55)));
+
+    const out = await page(`${q}&stock=out`);
+    assert.ok(out.includes(sku(40)) && !out.includes(sku(45)) && !out.includes(sku(50)));
+    const low = await page(`${q}&stock=low`);
+    assert.ok(low.includes(sku(45)) && !low.includes(sku(40)) && !low.includes(sku(50)));
+    const plenty = await page(`${q}&stock=in`);
+    assert.ok(plenty.includes(sku(50)) && !plenty.includes(sku(45)));
+    // The product's name matches too; a draft product leaves the on-sale view.
+    assert.ok((await page(`?q=${encodeURIComponent(`Sec Inventory ${RUN}`)}`)).includes(sku(45)));
+    await sql`update products set status = 'draft' where id = ${product}`;
+    assert.ok(!(await page(q)).includes(sku(45)));
+    assert.ok((await page(`${q}&show=all`)).includes(sku(45)));
+    await sql`update products set status = 'active' where id = ${product}`;
+  });
+
+  it('treats search text literally and ignores nonsense parameters', async () => {
+    assert.ok(!(await page(`?q=${encodeURIComponent('%')}&show=all`)).includes(sku(40)));
+    await page(`?q=${encodeURIComponent("'; drop table products; --")}`);
+    await page('?sort=bogus&dir=sideways&page=-4&show=x&stock=lots');
+    await page('?page=99999');
+  });
+
+  it('stock changed from the inventory is logged and listed as a recent change', async () => {
+    const reason = `Sec restock ${RUN}`;
+    const response = await fulfilAdmin.client.json(
+      'POST',
+      `/api/admin/variants/${variants[45]}/stock`,
+      { operation: 'add', quantity: 2, reason }
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.data!.stock, 5);
+    const text = await page('');
+    assert.ok(text.includes(reason));
+    const [event] = await sql`
+      select action, actor_id, changes from admin_events
+      where entity_type = 'variant' and entity_id = ${variants[45]}`;
+    assert.equal(event.action, 'inventory.add');
+    assert.equal(event.actor_id, fulfilAdmin.id);
+    assert.deepEqual(event.changes.stock, [3, 5]);
   });
 });
 

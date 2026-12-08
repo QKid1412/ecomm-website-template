@@ -53,15 +53,22 @@ domain included.
 
 **Admin studio** (`/admin`)
 
-- **Overview:** sales, low stock and recent activity
+- **Overview:** orders to ship, revenue (30 days and all time, with its definition), best sellers,
+  low stock, open messages and recent activity
 - **Products:** create, edit, publish, archive; options and variants; SKUs; images (upload,
   reorder, replace); stock changes only by add/remove with a reason; preview before publishing
-- **Collections:** create, rename, reorder, cover images
-- **Orders:** status changes, cancel with automatic refund and restock
+- **Inventory:** stock for every variant with low/out-of-stock filters, 30-day sales, what waits
+  to be packed, and recent stock changes
+- **Collections:** create, rename, reorder, cover images; deleting one moves its products
+- **Orders:** search and paging; an order page with ship (carrier and tracking number, emailed to
+  the customer), deliver, cancel (refund and restock) or refund after shipping (with a reason),
+  tracking corrections, internal notes and the full history
+- **Messages:** the contact-form inbox (open/handled) and newsletter sign-ups
 - **Discounts:** percent or fixed codes with minimum order, start/end dates and usage limits
 - **Settings:** store name, tagline, announcement bar, contact email, theme (4 presets, accent
-  colour, heading/body fonts) with live preview, every home/about/policy text, shipping rates, SEO
-- An activity log of every studio change
+  colour, heading/body fonts) with live preview, every home/about/policy text, shipping rates,
+  low-stock level, SEO
+- An activity log of every studio change, including order moves and refunds made in Stripe
 
 **Built to be safe by default**
 

@@ -22,8 +22,9 @@ vibe-deploy, custom domain included.
   errors) is in the code.
 - The **newsletter form** records sign-ups (as contact messages of kind `newsletter`); connect
   an email marketing tool to send campaigns.
-- **Refunds from the studio** are full refunds of unshipped orders (cancel). Partial refunds and
-  refunds after shipping are made in the Stripe dashboard; the store records them through the
+- **Refunds from the studio** are full refunds: cancelling an unshipped order (which restocks it)
+  or refunding a shipped one (returned products are restocked by hand in Inventory). Partial
+  refunds are made in the Stripe dashboard; the store records them through the
   `charge.refunded` webhook.
 - **Sign-in is required to check out** (no guest checkout).
 

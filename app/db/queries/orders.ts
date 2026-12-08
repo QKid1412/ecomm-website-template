@@ -287,6 +287,42 @@ export async function getOrderStateByPaymentIntent(paymentIntentId: string) {
   return state ? { id: row.id, ...state } : null;
 }
 
+/**
+ * New or corrected tracking for a shipped or delivered order: the order's tracking columns and
+ * an activity record, in one statement. False if the order is not shipped or delivered.
+ */
+export async function recordTracking(
+  actor: OrderActor,
+  orderId: string,
+  tracking: { carrier: string | null; number: string; notified: boolean }
+) {
+  const { rows } = await db.execute(sql`
+    with before as (
+      select id, carrier, tracking_number from ${orders}
+      where id = ${orderId} and status in ('shipped', 'delivered')
+    ),
+    updated as (
+      update ${orders} o
+      set carrier = ${tracking.carrier}, tracking_number = ${tracking.number}, updated_at = now()
+      from before where o.id = before.id
+      returning o.id
+    ),
+    logged as (
+      insert into ${adminEvents} (actor_id, actor_email, action, entity_type, entity_id, changes)
+      select ${actor.id}, ${actor.email ?? ''}, 'order.tracking', 'order', before.id,
+        jsonb_build_object(
+          'carrier', ${tracking.carrier}::text,
+          'tracking_number', ${tracking.number}::text,
+          'previous', nullif(concat_ws(' ', before.carrier, before.tracking_number), ''),
+          'notified', ${tracking.notified}::boolean
+        )
+      from before
+      returning id
+    )
+    select id from updated`);
+  return rows.length === 1;
+}
+
 /** Who changed an order: an administrator, or Stripe itself (a refund made in its dashboard). */
 export interface OrderActor {
   id: string | null;

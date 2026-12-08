@@ -35,6 +35,24 @@ describe('store settings', () => {
     }
   });
 
+  it('takes a whole low-stock level from 0 to 1000, and defaults it for older documents', () => {
+    for (const level of [0, 12, 1000]) {
+      const input = clone(DEFAULT_SETTINGS);
+      input.inventory.lowStockThreshold = level;
+      assert.ok(parseSettings(input).ok, String(level));
+    }
+    for (const level of [-1, 1001, 2.5, '5', null]) {
+      const input = clone(DEFAULT_SETTINGS) as unknown as Record<string, any>;
+      input.inventory = { lowStockThreshold: level };
+      const parsed = parseSettings(input);
+      assert.equal(parsed.ok, false, String(level));
+      if (!parsed.ok) assert.ok(parsed.errors['inventory.lowStockThreshold']);
+    }
+    const older = clone(DEFAULT_SETTINGS) as unknown as Record<string, unknown>;
+    delete older.inventory;
+    assert.equal(withDefaults(older).inventory.lowStockThreshold, 5);
+  });
+
   it('refuses unknown keys at any level, and names each bad field', () => {
     const input = clone(DEFAULT_SETTINGS) as unknown as Record<string, unknown>;
     input.isAdmin = true;

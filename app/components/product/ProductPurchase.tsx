@@ -14,8 +14,7 @@ import { QuantityStepper } from '@/app/components/ui/quantity-stepper';
 import { StockAlertButton } from '@/app/components/product/StockAlertButton';
 import { WishlistButton } from '@/app/components/product/WishlistButton';
 import { Button } from '@/app/components/ui/button';
-
-import { LOW_STOCK_THRESHOLD } from '@/app/lib/stock';
+import { useSettings } from '@/app/components/SettingsProvider';
 
 /** The distinct values of option `index` across the active variants, in variant order. */
 const optionValues = (product: Product, index: number) => [
@@ -30,6 +29,7 @@ const optionValues = (product: Product, index: number) => [
 export function ProductPurchase({ product }: { product: Product }) {
   const addToCart = useStore((state) => state.addToCart);
   const openCart = useUIStore((state) => state.openCart);
+  const lowStockThreshold = useSettings().inventory.lowStockThreshold;
 
   const [quantity, setQuantity] = useState(1);
   // Starts on the first variant (in stock first), so the panel always shows a real price.
@@ -62,7 +62,7 @@ export function ProductPurchase({ product }: { product: Product }) {
     setChosen(next);
     setQuantity(1);
   };
-  const lowStock = !soldOut && stock <= LOW_STOCK_THRESHOLD;
+  const lowStock = !soldOut && stock <= lowStockThreshold;
 
   // The mobile bar only appears once the real button has scrolled away.
   useEffect(() => {

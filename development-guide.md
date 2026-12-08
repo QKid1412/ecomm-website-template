@@ -40,7 +40,8 @@ confirmation link from the terminal, and `/admin` opens.
 app/
   (pages)            Storefront routes: /, /shop, /collections, /products/[slug], /cart,
                      /checkout, /account, /orders, /wishlist, /about, /contact, /auth
-  admin/             The studio: overview, products, collections, orders, discounts, settings
+  admin/             The studio: overview, products, inventory, collections, orders, discounts,
+                     messages, settings
   api/               Route handlers (JSON). /api/admin/* for the studio
   media/[...key]     Serves uploaded images from R2 (or LOCAL_MEDIA_DIR)
   components/        UI; components/studio for the admin, components/ui for primitives

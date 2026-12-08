@@ -15,6 +15,7 @@ setting.
 | **Quote and promises** | Pull quote between product sections; up to 3 promises above the footer |
 | **About page** | Title, introduction, story (blank line = new paragraph) |
 | **Shipping and policies** | Flat shipping rate, free-shipping threshold, shipping/returns and care texts on product pages |
+| **Inventory** | The low-stock level: product pages say "Only N left" at or below it, and the studio flags the variant (0 turns it off) |
 | **Search engines** | Title and description for search results and link previews |
 
 Changes go live for everyone as soon as they are saved (the settings cache is cleared on save).

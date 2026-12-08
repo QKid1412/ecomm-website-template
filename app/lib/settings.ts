@@ -6,6 +6,7 @@
  * Pure module: shared by the server, the studio form and the tests.
  */
 
+import { LOW_STOCK_THRESHOLD } from './stock';
 import { isFontId, isThemeId, type ThemeChoice } from './themes';
 
 export interface TextItem {
@@ -43,6 +44,10 @@ export interface StoreSettings {
     flatRateCents: number;
     /** Free shipping from this subtotal (after discounts); null: never free. */
     freeFromCents: number | null;
+  };
+  inventory: {
+    /** At or below this, a variant shows "Only N left" and counts as low stock in the studio. */
+    lowStockThreshold: number;
   };
   theme: ThemeChoice;
 }
@@ -100,6 +105,7 @@ export const DEFAULT_SETTINGS: StoreSettings = {
   },
   footerNote: 'An independent store.',
   shipping: { flatRateCents: 800, freeFromCents: 15000 },
+  inventory: { lowStockThreshold: LOW_STOCK_THRESHOLD },
   theme: { preset: 'atelier', accent: null, displayFont: 'serif', bodyFont: 'geometric' },
 };
 
@@ -179,6 +185,7 @@ export function parseSettings(input: unknown): Parsed<StoreSettings> {
     'policies',
     'footerNote',
     'shipping',
+    'inventory',
     'theme',
   ]);
 
@@ -201,6 +208,11 @@ export function parseSettings(input: unknown): Parsed<StoreSettings> {
   const about = object(root.about, 'about', ['title', 'intro', 'body']);
   const policies = object(root.policies, 'policies', ['shipping', 'care']);
   const shipping = object(root.shipping, 'shipping', ['flatRateCents', 'freeFromCents']);
+  const inventory = object(root.inventory, 'inventory', ['lowStockThreshold']);
+  const lowStock = inventory.lowStockThreshold;
+  const lowStockValid =
+    typeof lowStock === 'number' && Number.isInteger(lowStock) && lowStock >= 0 && lowStock <= 1000;
+  if (!lowStockValid) errors['inventory.lowStockThreshold'] = 'A whole number from 0 to 1000';
   const theme = object(root.theme, 'theme', ['preset', 'accent', 'displayFont', 'bodyFont']);
 
   const accent = theme.accent === null || theme.accent === '' ? null : theme.accent;
@@ -252,6 +264,7 @@ export function parseSettings(input: unknown): Parsed<StoreSettings> {
       flatRateCents: cents(shipping.flatRateCents, 'shipping.flatRateCents', false) ?? 0,
       freeFromCents: cents(shipping.freeFromCents, 'shipping.freeFromCents', true),
     },
+    inventory: { lowStockThreshold: lowStockValid ? lowStock : LOW_STOCK_THRESHOLD },
     theme: {
       preset: isThemeId(theme.preset) ? theme.preset : 'atelier',
       accent: typeof accent === 'string' ? accent.toLowerCase() : null,

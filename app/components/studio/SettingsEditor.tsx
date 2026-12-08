@@ -214,6 +214,7 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
   const [freeFrom, setFreeFrom] = useState(
     initial.shipping.freeFromCents === null ? '' : fromCents(initial.shipping.freeFromCents)
   );
+  const [lowStock, setLowStock] = useState(String(initial.inventory.lowStockThreshold));
   const [errors, setErrors] = useState<Errors>({});
   const [busy, setBusy] = useState(false);
 
@@ -240,6 +241,10 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
     if (freeFrom.trim() !== '' && freeFromCents === null) {
       local['shipping.freeFromCents'] = 'An amount, or empty for never';
     }
+    const lowStockThreshold = /^d{1,4}$/.test(lowStock.trim()) ? Number(lowStock.trim()) : null;
+    if (lowStockThreshold === null || lowStockThreshold > 1000) {
+      local['inventory.lowStockThreshold'] = 'A whole number from 0 to 1000';
+    }
     if (Object.keys(local).length) {
       setErrors(local);
       focusFirstError();
@@ -251,6 +256,7 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
       const body: StoreSettings = {
         ...settings,
         shipping: { flatRateCents: flatRateCents ?? 0, freeFromCents },
+        inventory: { lowStockThreshold: lowStockThreshold ?? 0 },
       };
       await call('/api/admin/settings', json('PUT', body));
       toast.success('Settings saved');
@@ -609,6 +615,23 @@ export function SettingsEditor({ initial }: { initial: StoreSettings }) {
             hint="On product pages; empty hides it"
             onChange={(v) => patch('policies', { care: v })}
           />
+        </Section>
+
+        <Section
+          title="Inventory"
+          description="When stock runs low, product pages say how many are left and the studio flags the variant."
+        >
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Text
+              label="Low stock at"
+              path="inventory.lowStockThreshold"
+              value={lowStock}
+              max={4}
+              errors={errors}
+              hint="Units left, or fewer; 0 turns the warning off"
+              onChange={setLowStock}
+            />
+          </div>
         </Section>
 
         <Section

@@ -14,6 +14,7 @@ import { HttpError } from '@/app/lib/api';
 import { sendEmail } from '@/app/lib/email';
 import { NEXT_STATUSES, type OrderStatus } from '@/app/lib/order-status';
 import { announceRestock } from '@/app/lib/stock-alerts';
+import type { OrderUpdate } from '@/app/lib/studio/order-input';
 import { refreshShop } from '@/app/lib/studio/refresh';
 import { refundInFull, stripe } from '@/app/lib/stripe-server';
 import type { Tracking } from '@/app/lib/tracking';
@@ -21,44 +22,63 @@ import type { Tracking } from '@/app/lib/tracking';
 import { composeOrderEmail, type OrderEmailKind } from './order-email';
 
 /**
- * An administrator's status change, recorded with who made it. Cancelling restocks in the same
- * statement, then refunds the payment in full; repeating a cancellation retries only a refund
- * that was not recorded, which Stripe deduplicates. Returns whether stock changed (the shop must
- * then be refreshed).
+ * An administrator's status change, recorded with who made it (and why, when given). Shipping
+ * stores the tracking and emails the customer unless told not to. Cancelling restocks in the same
+ * statement, then refunds the payment in full; refunding a shipped or delivered order (a return)
+ * refunds in full without restocking. Repeating either retries only a refund that was not
+ * recorded, which Stripe deduplicates. Returns whether stock changed (the shop must then be
+ * refreshed).
  */
 export async function changeOrderStatus(
   actor: OrderActor,
   orderId: string,
-  to: OrderStatus
+  update: OrderUpdate
 ): Promise<{ restocked: boolean }> {
+  const to = update.status;
   const order = await getOrderState(orderId);
   if (!order) throw new HttpError(404, 'Order not found');
 
-  const retryingRefund = order.status === 'cancelled' && to === 'cancelled';
+  const refunding = to === 'cancelled' || to === 'refunded';
+  const retryingRefund = refunding && order.status === to;
+  if (retryingRefund && to === 'refunded' && order.refundId) {
+    throw new HttpError(409, 'This order has already been refunded');
+  }
   if (!retryingRefund) {
     if (!NEXT_STATUSES[order.status]?.includes(to)) {
       throw new HttpError(409, `A ${order.status} order cannot be marked ${to}`);
     }
-    if (!(await moveOrder(actor, orderId, order.status, to))) {
+    const tracking: Tracking | null =
+      to === 'shipped' && update.trackingNumber
+        ? { carrier: update.carrier, number: update.trackingNumber }
+        : null;
+    const changes = to === 'shipped' ? { notified: update.notify } : {};
+    if (
+      !(await moveOrder(actor, orderId, order.status, to, {
+        tracking,
+        changes,
+        reason: update.reason,
+      }))
+    ) {
       throw new HttpError(409, 'The order changed in the meantime. Reload and try again.');
     }
-    if (to === 'shipped') notifyCustomer(orderId, 'shipped');
+    if (to === 'shipped' && update.notify) notifyCustomer(orderId, 'shipped', tracking);
     if (to === 'cancelled') await announceOrderRestock(orderId);
   }
 
-  if (to === 'cancelled' && order.paymentIntentId) {
+  if (refunding && order.paymentIntentId) {
+    const cancelling = to === 'cancelled';
     const refund = await refundInFull(
       order.paymentIntentId,
-      `cancel-${orderId}`,
-      'cancelled'
+      `${cancelling ? 'cancel' : 'return'}-${orderId}`,
+      cancelling ? 'cancelled' : 'returned'
     ).catch((error) => {
-      console.error(`Refund for cancelled order ${orderId} failed`, error);
-      const message = 'The order is cancelled but the refund failed. Try the refund again.';
+      console.error(`Refund for ${to} order ${orderId} failed`, error);
+      const message = `The order is marked ${to} but the refund failed. Try the refund again.`;
       throw new HttpError(502, message, { code: 'REFUND_FAILED' });
     });
     // The first recorded refund tells the customer; retries (and Stripe's echo) stay silent.
     if (await recordRefund(actor, orderId, refund?.id ?? 'already_refunded')) {
-      notifyCustomer(orderId, 'cancelled');
+      notifyCustomer(orderId, cancelling ? 'cancelled' : 'returned');
     }
   }
   return { restocked: to === 'cancelled' && !retryingRefund };

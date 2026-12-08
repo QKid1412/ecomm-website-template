@@ -17,7 +17,10 @@ that has already been refunded in Stripe never becomes an order, and a verified 
 cannot be recorded (no shipping address, account deleted) is refunded rather than kept.
 
 **Refunds stay in step with Stripe.** Cancelling an unshipped order restocks it and refunds the
-payment in full, once (Stripe idempotency keys, and the order records its refund only once).
+payment in full; refunding a shipped order (a return, with a reason) refunds in full without
+restocking. Each happens once (Stripe idempotency keys, and the order records its refund only
+once); order moves are checked against the allowed transitions in the same statement that makes
+them.
 Refunds made in the Stripe dashboard arrive through the `charge.refunded` webhook: a full refund
 cancels and restocks an unshipped order, or marks a shipped one refunded; a partial refund is
 recorded on the order without changing its status. The charge is always re-read from Stripe,
