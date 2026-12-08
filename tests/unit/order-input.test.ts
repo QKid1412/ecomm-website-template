@@ -130,7 +130,7 @@ describe('shipping email', () => {
     id: 'a1b2c3d4-0000-4000-8000-000000000000',
     total: 58,
     shipping: 8,
-    items: [{ product: { name: 'Mala' }, variant: '', quantity: 1, price: 50 }],
+    items: [{ product: { name: 'Throw' }, variant: '', quantity: 1, price: 50 }],
   };
 
   it('includes the tracking when there is one', () => {

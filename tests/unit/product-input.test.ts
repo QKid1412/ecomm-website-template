@@ -10,7 +10,7 @@ import {
 const CATEGORY = '9b1d4c20-0000-4000-8000-000000000001';
 const VARIANT = '7b3e5f10-0000-4000-8000-000000000001';
 const base = {
-  name: 'Gold Chain Necklace',
+  name: 'Stoneware Mug',
   status: 'active',
   category_id: CATEGORY,
   variants: [{ price: '99.99', stock: 3 }],

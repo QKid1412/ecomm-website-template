@@ -5,6 +5,8 @@
   (`bg-background`, `text-foreground`, `bg-gold`, `rounded-md` …), never raw colours.
 - **Architecture, checkout flow, tests, schema changes:** [development-guide.md](development-guide.md).
 - **Deploying and custom domains:** [deployment-guide.md](deployment-guide.md).
+- **What the studio does, for owners:** [admin-guide.md](admin-guide.md); common problems:
+  [troubleshooting.md](troubleshooting.md).
 
 Rules that always apply:
 

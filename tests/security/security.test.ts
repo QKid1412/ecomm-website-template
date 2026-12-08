@@ -1502,7 +1502,7 @@ describe('reviews', () => {
 
 describe('variants and product lifecycle', () => {
   let K: Awaited<ReturnType<typeof createUser>>;
-  const necklace = { id: randomUUID(), slug: `sec-${RUN}-necklace`, name: `Sec Necklace ${RUN}` };
+  const lamp = { id: randomUUID(), slug: `sec-${RUN}-lamp`, name: `Sec Lamp ${RUN}` };
   const length = { short: randomUUID(), long: randomUUID(), retired: randomUUID() };
   const archived = { id: randomUUID(), slug: `sec-${RUN}-archived`, variant: randomUUID() };
   const draft = { id: randomUUID(), slug: `sec-${RUN}-draft`, variant: randomUUID() };
@@ -1517,14 +1517,14 @@ describe('variants and product lifecycle', () => {
     const insertPiece = (id: string, name: string, slug: string, status: string, option?: string) =>
       sql`insert into products (id, name, slug, status, option1_name, imageurl, category_id)
           values (${id}, ${name}, ${slug}, ${status}, ${option ?? null}, '/sample/placeholder.webp', ${category.id})`;
-    await insertPiece(necklace.id, necklace.name, necklace.slug, 'active', 'Length');
+    await insertPiece(lamp.id, lamp.name, lamp.slug, 'active', 'Length');
     await insertPiece(archived.id, `Sec Archived ${RUN}`, archived.slug, 'archived');
     await insertPiece(draft.id, `Sec Draft ${RUN}`, draft.slug, 'draft');
-    testProductIds.push(necklace.id, archived.id, draft.id);
+    testProductIds.push(lamp.id, archived.id, draft.id);
     await sql`insert into product_variants (id, product_id, option1_value, price, stock, is_active, position) values
-      (${length.short}, ${necklace.id}, '40 cm', 30.00, 2, true, 0),
-      (${length.long}, ${necklace.id}, '45 cm', 35.00, 0, true, 1),
-      (${length.retired}, ${necklace.id}, '50 cm', 1.00, 5, false, 2),
+      (${length.short}, ${lamp.id}, '40 cm', 30.00, 2, true, 0),
+      (${length.long}, ${lamp.id}, '45 cm', 35.00, 0, true, 1),
+      (${length.retired}, ${lamp.id}, '50 cm', 1.00, 5, false, 2),
       (${archived.variant}, ${archived.id}, null, 20.00, 5, true, 0),
       (${draft.variant}, ${draft.id}, null, 20.00, 5, true, 0)`;
   });
@@ -1563,26 +1563,23 @@ describe('variants and product lifecycle', () => {
     assert.equal(order.status, 201);
     assert.equal(await variantStock(length.short), 1, 'the variant’s stock is decremented');
 
-    await sql`update products set name = 'Renamed' where id = ${necklace.id}`;
+    await sql`update products set name = 'Renamed' where id = ${lamp.id}`;
     await sql`update product_variants set price = 99.00, option1_value = '41 cm' where id = ${length.short}`;
     const { data } = await K.client.json('GET', `/api/orders/${order.data!.order.id}`);
     const [item] = data!.order.items;
     assert.deepEqual(
       [item.product.name, item.variant, item.price, data!.order.customer_email],
-      [necklace.name, '40 cm', 30, K.email]
+      [lamp.name, '40 cm', 30, K.email]
     );
-    await sql`update products set name = ${necklace.name} where id = ${necklace.id}`;
+    await sql`update products set name = ${lamp.name} where id = ${lamp.id}`;
     await sql`update product_variants set price = 30.00, option1_value = '40 cm' where id = ${length.short}`;
   });
 
   it('serves a piece at its slug and redirects its old id link permanently', async () => {
-    assert.equal((await fetch(`${BASE}/products/${necklace.slug}`)).status, 200);
-    const old = await fetch(`${BASE}/products/${necklace.id}`, { redirect: 'manual' });
+    assert.equal((await fetch(`${BASE}/products/${lamp.slug}`)).status, 200);
+    const old = await fetch(`${BASE}/products/${lamp.id}`, { redirect: 'manual' });
     assert.equal(old.status, 308);
-    assert.equal(
-      new URL(old.headers.get('location')!, BASE).pathname,
-      `/products/${necklace.slug}`
-    );
+    assert.equal(new URL(old.headers.get('location')!, BASE).pathname, `/products/${lamp.slug}`);
   });
 
   it('keeps an archived piece’s page, unbuyable and out of search; drafts are not found', async () => {

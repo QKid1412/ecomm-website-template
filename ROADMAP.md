@@ -2,10 +2,13 @@
 
 ## Status
 
-Version 1.0 — a complete single-currency store: catalogue with variants, cart, Stripe checkout
-with discount codes, accounts, orders with refunds, reviews, stock alerts, and an admin studio
-for products, collections, orders, discounts and the store's name, theme and texts. Deploys with
-vibe-deploy, custom domain included.
+A complete single-currency store: catalogue with variants, cart, Stripe checkout with strictly
+limited discount codes, accounts, orders with shipping, tracking and refunds, reviews and stock
+alerts. The admin studio covers products (with CSV import and export), stock, collections,
+orders, customers, discounts, messages, media and the store's name, theme, home page and texts,
+with an activity log of every change. First-run setup (environment check, owner setup code,
+sample catalogue, setup checklist) needs no code edits. Deploys with vibe-deploy, custom domain
+included.
 
 ## Known limitations
 

@@ -44,8 +44,9 @@ the sample catalogue from the studio overview instead.
 app/
   (pages)            Storefront routes: /, /shop, /collections, /products/[slug], /cart,
                      /checkout, /account, /orders, /wishlist, /about, /contact, /auth
-  admin/             The studio: overview, products, inventory, collections, orders, discounts,
-                     messages, settings
+  admin/(studio)/    The studio: overview, products, inventory, collections, orders, customers,
+                     discounts, messages, media, settings (one layout and admin gate)
+  admin/setup        First-admin setup with OWNER_SETUP_TOKEN (outside the studio gate)
   api/               Route handlers (JSON). /api/admin/* for the studio
   media/[...key]     Serves uploaded images from R2 (or LOCAL_MEDIA_DIR)
   components/        UI; components/studio for the admin, components/ui for primitives
@@ -57,7 +58,9 @@ app/
     auth/            Auth.js config, password accounts, recovery, owner bootstrap
     images/          Upload validation (sharp) and storage (R2 / local)
     studio/          Studio input parsers (pure) and cache refresh
-middleware.ts        Security headers; redirects signed-out visitors from private pages
+middleware.ts        Security headers on every response, refuses cross-site API writes, redirects
+                     signed-out visitors from private pages
+instrumentation.ts   Logs the environment check when the server starts
 ```
 
 **Data.** Neon over HTTP (`@neondatabase/serverless` + Drizzle). `db.batch([...])` runs as one

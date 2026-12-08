@@ -33,10 +33,13 @@ domain included.
 | Doc | For |
 | --- | --- |
 | [deployment-guide.md](deployment-guide.md) | vibe-deploy, custom domains, Stripe live mode, email, costs |
+| [admin-guide.md](admin-guide.md) | Running the store: products, stock, orders and refunds, discounts |
 | [customization-guide.md](customization-guide.md) | Settings, themes, fonts, texts, adding a theme preset |
 | [development-guide.md](development-guide.md) | Local setup, architecture, tests, extending |
+| [troubleshooting.md](troubleshooting.md) | Studio access, email, payments, images, database, sign-in |
 | [SECURITY.md](SECURITY.md) | What is protected and how; reporting a problem |
 | [ROADMAP.md](ROADMAP.md) | Status, known limitations, ideas |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Reporting bugs, making changes, the checks a pull request passes |
 
 ## What's included
 
@@ -105,6 +108,7 @@ domain included.
 | `npm run db:verify` | Check the database matches the schema |
 | `npm run domain:add -- <domain>` | Connect a custom domain on Vercel |
 
-## License
+## Contributing and license
 
-[MIT](LICENSE)
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Released under the
+[MIT License](LICENSE).
