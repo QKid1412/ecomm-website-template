@@ -1,7 +1,7 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
 
 import { db } from '@/app/db';
-import { orderItems, orders, profiles, reviews } from '@/app/db/schema';
+import { adminEvents, orderItems, orders, profiles, reviews } from '@/app/db/schema';
 
 /** Star reviews. Only customers whose order with the product was delivered may write one. */
 
@@ -73,6 +73,23 @@ export async function saveReview(
       target: [reviews.userId, reviews.productId],
       set: { rating, comment, updatedAt: new Date() },
     });
+}
+
+/** A studio moderator removes someone's review; recorded in the activity log in the same statement. */
+export async function deleteReviewAsAdmin(actor: { id: string; email: string | null }, id: string) {
+  const { rows } = await db.execute(sql`
+    with deleted as (
+      delete from ${reviews} where id = ${id} returning id, product_id, rating
+    ),
+    logged as (
+      insert into ${adminEvents} (actor_id, actor_email, action, entity_type, entity_id, changes)
+      select ${actor.id}, ${actor.email ?? ''}, 'review.delete', 'review', deleted.id,
+        jsonb_build_object('product_id', deleted.product_id, 'rating', deleted.rating)
+      from deleted
+      returning id
+    )
+    select id from deleted`);
+  return rows.length > 0;
 }
 
 export async function deleteReview(where: { id: string } | { userId: string; productId: string }) {

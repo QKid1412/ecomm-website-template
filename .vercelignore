@@ -1,0 +1,13 @@
+# Never upload secrets or local data with `vercel deploy` (vibe-deploy and the Vercel CLI).
+.env
+.env.*
+!.env.example
+.media/
+.outbox*
+.claude/
+.vibe-deploy/
+.vercel/
+.next/
+node_modules/
+tsconfig.tsbuildinfo
+next-env.d.ts

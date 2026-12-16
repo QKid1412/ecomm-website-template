@@ -10,6 +10,7 @@ import { Input } from '@/app/components/ui/input';
 import { Label } from '@/app/components/ui/label';
 import { Spinner } from '@/app/components/ui/spinner';
 import { Notice } from '@/app/components/ui/states';
+import { safeRedirectPath } from '@/app/lib/redirect';
 
 interface AuthFormProps {
   mode?: 'signin' | 'signup';
@@ -33,9 +34,11 @@ function describeAuthError(code: string | null): string | null {
 }
 
 /** Only same-site paths — never an absolute URL from the query string. */
-function safeRedirect(value: string | null): string {
-  return value && value.startsWith('/') && !value.startsWith('//') ? value : '/';
-}
+const safeRedirect = (value: string | null) =>
+  safeRedirectPath(
+    value,
+    typeof window === 'undefined' ? 'http://localhost' : window.location.origin
+  );
 
 export default function AuthForm({ mode = 'signin' }: AuthFormProps) {
   const [isSignUp, setIsSignUp] = useState(mode === 'signup');

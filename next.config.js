@@ -1,5 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // No X-Powered-By: Next.js header.
+  poweredByHeader: false,
   images: {
     // Modern formats first: product photography is the heaviest payload on the site.
     formats: ['image/avif', 'image/webp'],

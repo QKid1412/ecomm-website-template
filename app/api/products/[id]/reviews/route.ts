@@ -1,6 +1,7 @@
 import { visibleProductIds } from '@/app/db/queries/catalogue';
 import {
   deleteReview,
+  deleteReviewAsAdmin,
   getRatingSummary,
   getReviews,
   hasDeliveredPurchase,
@@ -77,7 +78,8 @@ export const DELETE = route(async (request: Request, context: Context) => {
     if (!(await getUserRoles(user.id)).includes('admin')) {
       throw new HttpError(403, 'Administrator role required');
     }
-    if (!isUuid(reviewId) || !(await deleteReview({ id: reviewId }))) {
+    await rateLimit('adminWrite', user.id);
+    if (!isUuid(reviewId) || !(await deleteReviewAsAdmin(user, reviewId))) {
       throw new HttpError(404, 'Review not found');
     }
   } else if (!(await deleteReview({ userId: user.id, productId: id }))) {

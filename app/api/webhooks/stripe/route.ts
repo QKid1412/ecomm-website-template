@@ -2,6 +2,7 @@ import type Stripe from 'stripe';
 
 import { HttpError } from '@/app/lib/api';
 import { fulfilPaymentIntent } from '@/app/lib/checkout/fulfil';
+import { fromOtherEnvironment } from '@/app/lib/checkout/payment';
 import { reconcileStripeRefund } from '@/app/lib/checkout/status';
 import { stripe } from '@/app/lib/stripe-server';
 
@@ -44,6 +45,10 @@ export async function POST(request: Request) {
   const paymentIntent = event.data.object;
   const userId = paymentIntent.metadata?.userId;
   if (!userId) return ok({ ignored: 'not a checkout payment from this store' });
+  // Shared Stripe account: another environment's payment is left entirely to that environment.
+  if (fromOtherEnvironment(paymentIntent.metadata)) {
+    return ok({ ignored: 'payment from another environment' });
+  }
 
   try {
     return ok({ order: await fulfilPaymentIntent(paymentIntent.id, userId) });

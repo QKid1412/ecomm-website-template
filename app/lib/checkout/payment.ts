@@ -47,6 +47,26 @@ export type Result<T> = { ok: true; value: T } | { ok: false; status: number; er
 
 const fail = (status: number, error: string) => ({ ok: false as const, status, error });
 
+/**
+ * Which environment created a payment. Production, preview deployments and local development
+ * often share one Stripe account (test mode), and a Stripe webhook delivers every payment to the
+ * URL it points at; each environment handles only its own. `PAYMENT_ENVIRONMENT` overrides, e.g.
+ * for a second deployment of the same project. Deliberately not the site address: adding a custom
+ * domain must not orphan payments already under way.
+ */
+export function paymentEnvironment(env: Record<string, string | undefined> = process.env) {
+  return env.PAYMENT_ENVIRONMENT || env.VERCEL_ENV || 'development';
+}
+
+/** Created by another environment. Untagged payments (made before tagging) count as this one's. */
+export function fromOtherEnvironment(
+  metadata: Record<string, string> | null | undefined,
+  current = paymentEnvironment()
+) {
+  const tag = metadata?.environment;
+  return Boolean(tag) && tag !== current;
+}
+
 /** Reads only variant_id and quantity (client prices are ignored); merges duplicates. */
 export function parseCartLines(input: unknown): Result<CartLine[]> {
   if (!Array.isArray(input) || input.length === 0) return fail(400, 'Your bag is empty');
@@ -166,6 +186,7 @@ export function encodeOrderMetadata(
   const discount = totals.discount?.cents ?? 0;
   const metadata: Record<string, string> = {
     userId,
+    environment: paymentEnvironment(),
     lines_format: LINES_FORMAT,
     line_count: String(lines.length),
     shipping_cents: String(totals.shippingCents),
@@ -248,6 +269,8 @@ export function verifyPaymentIntentForOrder(
   discount: AppliedDiscount | null;
   amountCents: number;
 }> {
+  // Another environment's payment is unknown here: never recorded, and never refunded from here.
+  if (fromOtherEnvironment(paymentIntent.metadata)) return fail(404, 'Unknown payment');
   // Ownership first, so nothing about another user's payment is disclosed.
   if (paymentIntent.metadata?.userId !== userId) {
     return fail(403, 'This payment does not belong to your account');

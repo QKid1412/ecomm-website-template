@@ -2,6 +2,20 @@ import fs from 'node:fs';
 
 import { emailHtml, fromWithName } from './email-html';
 
+/**
+ * The email was not sent: email is not configured, or the provider refused it (for example
+ * Resend's test sender, which only delivers to the Resend account owner). The message is the
+ * provider's reason with email addresses removed, safe for logs.
+ */
+export class EmailDeliveryError extends Error {
+  constructor(
+    readonly status: number,
+    reason: string
+  ) {
+    super(`Email failed (${status}): ${reason.replace(/[^\s@()<>]+@[^\s@()<>]+/g, '[address]')}`);
+  }
+}
+
 interface Email {
   to: string;
   subject: string;
@@ -20,8 +34,8 @@ async function storeName() {
 
 /**
  * Transactional email through Resend (RESEND_API_KEY, RESEND_FROM_EMAIL), sent as text and HTML
- * under the store's name. Without a key, outside Vercel production, messages go to
- * EMAIL_OUTBOX_FILE (one JSON line each, for tests) or the terminal.
+ * under the store's name. Without a key, off Vercel, messages go to EMAIL_OUTBOX_FILE (one JSON
+ * line each, for tests) or the terminal. Throws EmailDeliveryError when an email cannot be sent.
  */
 export async function sendEmail(email: Email) {
   const key = process.env.RESEND_API_KEY;
@@ -31,7 +45,8 @@ export async function sendEmail(email: Email) {
   const html = emailHtml(email.text, name);
 
   if (!key || !from) {
-    if (process.env.VERCEL_ENV === 'production') throw new Error('Email is not configured');
+    // On any Vercel deployment, never fall back to logging: the text holds working sign-in links.
+    if (process.env.VERCEL) throw new EmailDeliveryError(0, 'Email is not configured');
     const outbox = process.env.EMAIL_OUTBOX_FILE;
     if (outbox) {
       fs.appendFileSync(outbox, `${JSON.stringify({ ...email, text, html, at: Date.now() })}\n`);
@@ -50,5 +65,9 @@ export async function sendEmail(email: Email) {
       html,
     }),
   });
-  if (!response.ok) throw new Error(`Email failed (${response.status})`);
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { message?: unknown } | null;
+    const reason = typeof body?.message === 'string' ? body.message : response.statusText;
+    throw new EmailDeliveryError(response.status, reason);
+  }
 }

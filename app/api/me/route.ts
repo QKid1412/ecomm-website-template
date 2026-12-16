@@ -46,6 +46,12 @@ export const PATCH = route(async (request: Request) => {
         fields: { [field]: `At most ${MAX_LENGTH[field]} characters` },
       });
     }
+    // Shown in the studio, emails and packing slips: no control characters (tabs are fine).
+    if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(trimmed)) {
+      throw new HttpError(400, `${field} contains characters that are not allowed`, {
+        fields: { [field]: 'Remove the special characters' },
+      });
+    }
     fields[field] = field === 'country' ? trimmed.toUpperCase() : trimmed;
   }
   if (fields.country && !/^[A-Z]{2}$/.test(fields.country)) {

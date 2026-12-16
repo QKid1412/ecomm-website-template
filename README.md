@@ -77,6 +77,8 @@ domain included.
 - **Messages:** the contact-form inbox (open/handled) and newsletter sign-ups
 - **Media:** every stored image, where it is used, and removal of unused ones
 - **Discounts:** percent or fixed codes with minimum order, start/end dates and usage limits
+- **Team:** add an administrator by the email of a confirmed account, or remove one; changes apply
+  on their next request and are logged
 - **Settings:** store name, logo, browser icon and share image; theme (5 presets, background,
   button and accent colours checked for contrast, corners, fonts); home-page sections; about and
   policy pages; social links; shipping rates; low-stock level; SEO — previewed on the real store
@@ -104,7 +106,7 @@ domain included.
 | `npm run test:security` | Security suite against a running dev server and a development database |
 | `npm run db:migrate` | Apply migrations |
 | `npm run db:seed` | Add the sample catalogue to a development database (idempotent; refuses production — use the studio's **Load sample catalogue**) |
-| `npm run db:grant-admin -- <email>` | Make an account an admin (`--revoke` to undo) |
+| `npm run db:grant-admin -- <email>` | Make an account an admin from the command line (`--revoke` to undo); the studio's **Team** page does the same |
 | `npm run db:verify` | Check the database matches the schema |
 | `npm run domain:add -- <domain>` | Connect a custom domain on Vercel |
 

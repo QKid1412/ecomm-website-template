@@ -39,6 +39,9 @@ export default {
     neon: {
       region: 'aws-us-east-2',
       branch: 'main',
+      // Previews and `vibe-deploy env pull` get their own branch (a copy of production taken
+      // when it is first created), so they never write to production's data.
+      previewBranch: 'preview',
       databaseName: 'neondb',
       pooled: true,
     },
@@ -77,6 +80,9 @@ export default {
     // deploy applies exactly what is in git.
     generate: false,
     allowDestructive: false,
+    // A Neon backup branch before each migration (`vibe-deploy rollback --database` restores it).
+    backup: true,
+    keepBackups: 2,
   },
   secrets: [
     {

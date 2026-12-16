@@ -17,7 +17,8 @@ printing values. The deployed site runs the same check when it starts and logs t
 - No confirmation email? See below, or use the setup code: set `OWNER_SETUP_TOKEN` (24+
   characters), redeploy, open `/admin/setup` while signed in and enter it. It only works while
   the store has no admin.
-- Another admin can add you: `npm run db:grant-admin -- you@example.com`.
+- Another admin can add you on the studio's **Team** page (confirm your email first), or with
+  `npm run db:grant-admin -- you@example.com`.
 
 **`/admin/setup` says "This store already has an administrator".** The setup code only creates
 the first admin. Ask that admin, or use `db:grant-admin` with access to the database.
@@ -32,6 +33,15 @@ the first admin. Ask that admin, or use `db:grant-admin` with access to the data
   your Resend account**. Verify your domain in Resend, set `RESEND_FROM_EMAIL` to an address on it
   (`Your Store <hello@yourdomain.com>`), and redeploy.
 - Check Resend → Logs for bounces, and the recipient's spam folder.
+
+**"We could not send the email just now" when resending a confirmation link.** Resend refused
+the email. The server log has Resend's reason (addresses removed); with the sandbox sender it is
+usually "You can only send testing emails to your own email address". Verify a domain as above.
+Meanwhile the owner can get into the studio with `OWNER_SETUP_TOKEN` (see above).
+
+**"Sign in to confirm" after clicking a confirmation link.** By design: a link confirms only the
+account it was sent for, and only while signed in to it, so nobody can sign up with someone
+else's address and have them confirm it. Sign in from that page and the link finishes the job.
 
 **Links in emails point to the wrong site.** They use `NEXT_PUBLIC_APP_URL`. After adding a
 custom domain, run `vibe-deploy deploy` again so it switches to the domain.
@@ -48,6 +58,17 @@ tab, only the webhook is left. Check Stripe → Developers → Webhooks: the end
 `https://<your-domain>/api/webhooks/stripe` with the events `payment_intent.succeeded` and
 `charge.refunded`, and its signing secret must equal `STRIPE_WEBHOOK_SECRET`. Stripe retries
 failed deliveries; you can also resend an event from the dashboard.
+
+**Test payments made locally or on a preview are refunded, or never become orders.** All
+environments share one Stripe test account, and its webhook points at production. Payments are
+tagged with the environment that created them (`PAYMENT_ENVIRONMENT`, else `VERCEL_ENV`, else
+`development`) and each environment handles only its own, so check that the two deployments do
+not report the same name. To receive webhooks locally, run
+`stripe listen --forward-to localhost:3000/api/webhooks/stripe`.
+
+**"Your checkout timed out".** Prices and discounts are held for a checkout for 45 minutes in
+the browser; continue to payment again to see current prices. A payment completed more than an
+hour after it started is refunded automatically.
 
 **"Payment timed out" at checkout.** A checkout using a discount code with a usage limit holds the
 code for 30 minutes. After that the payment is cancelled so the use goes back to the code. Start
@@ -73,6 +94,11 @@ at most 4 MB.
 `npm run db:migrate` with `DATABASE_URL` set to that database. `npm run db:verify` compares the
 database with the schema and names what differs.
 
+**A Vercel preview build fails with `relation "…" does not exist`.** Previews use their own
+database branch, which Vercel's automatic preview builds do not migrate. Run
+`vibe-deploy deploy --preview` once after adding a migration (it migrates the preview branch),
+then redeploy the preview.
+
 **`db:seed`, `db:seed-test-users` or `test:security` refuse to run.** They only run against a
 database marked as development: set `APP_DB_ENV=development` in `.env.local`, and make sure
 `DATABASE_URL` is not one of the endpoints in `PRODUCTION_DB_ENDPOINTS`. For a live store, use
@@ -97,6 +123,10 @@ to the OAuth client's authorised redirect URIs in Google Cloud.
 longer valid; signing in again fixes it.
 
 ## Building and CI
+
+**The build fails while fetching fonts.** The template's fonts are files in `app/fonts`, loaded
+with `next/font/local`, so builds need no network for them. If you added a font with
+`next/font/google`, self-host it the same way (customization-guide.md → Add a font).
 
 **CI skips the build step.** The build needs a database to prerender pages. Add a repository
 secret `CI_DATABASE_URL` (a development branch, never production) to turn it on.

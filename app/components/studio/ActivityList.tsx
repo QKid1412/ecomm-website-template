@@ -35,6 +35,7 @@ const ACTIONS: Record<string, string> = {
   'order.deliver': 'marked an order delivered',
   'order.cancel': 'cancelled an order',
   'order.refund': 'recorded a refund',
+  'review.delete': 'deleted a review',
   'order.return': 'refunded a shipped order',
   'order.partial_refund': 'partly refunded an order in Stripe',
   'order.tracking': 'updated the tracking',
@@ -47,6 +48,8 @@ const ACTIONS: Record<string, string> = {
   'media.delete': 'deleted an unused image',
   'catalogue.sample': 'loaded the sample catalogue',
   'owner.claim': 'became the store’s administrator with the setup code',
+  'team.add': 'added an administrator',
+  'team.remove': 'removed an administrator',
   'media.sweep': 'removed unused images',
 };
 

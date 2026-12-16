@@ -38,8 +38,10 @@ export async function issueToken(userId: string, purpose: TokenPurpose): Promise
  * SQL that marks a live token used and yields its user — one statement, so a token can be
  * consumed exactly once even under concurrent requests. Used as a CTE by callers.
  */
-export const consumeTokenCte = (token: string, purpose: TokenPurpose) => sql`
+/** `userId`: only that account's token is consumed (anyone else's stays unused and valid). */
+export const consumeTokenCte = (token: string, purpose: TokenPurpose, userId?: string) => sql`
   update ${authTokens} set used_at = now()
   where token_hash = ${hashToken(token)} and purpose = ${purpose}
     and used_at is null and expires_at > now()
+    ${userId ? sql`and user_id = ${userId}` : sql``}
   returning user_id`;

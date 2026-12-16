@@ -66,11 +66,16 @@ Good to know before the first deploy:
   webhook and email links would point at the wrong site. After the first deploy, check the
   address Vercel shows and the webhook URL in Stripe; if you add a domain later, run
   `vibe-deploy deploy` again so both follow it.
-- **Migrations run only through vibe-deploy.** It applies the committed migrations before each
-  build. A plain `git push` also builds on Vercel but does not migrate, so deploy schema
-  changes with `vibe-deploy deploy`.
-- **Preview deployments share production's settings** (database, Stripe, R2): treat them as
-  production.
+- **Migrations run only through vibe-deploy.** It backs up the database, then applies the
+  committed migrations before each build. A plain `git push` also builds on Vercel but does not
+  migrate, so deploy schema changes with `vibe-deploy deploy`.
+- **Previews have their own database** (`database.neon.previewBranch`: a Neon branch copied from
+  production when it is first created, so it may hold copies of real customers' data). Vercel
+  builds a preview for every pushed branch and pull request **without migrating it**: after
+  adding a migration, run `vibe-deploy deploy --preview` once, or the preview build fails on the
+  missing tables. Stripe and R2 are shared with production: each payment is tagged with the
+  environment that created it, so production's webhook leaves preview and local test payments
+  alone (`PAYMENT_ENVIRONMENT` in [`.env.example`](.env.example)).
 - **Check the configuration** at any time with `npm run env:check` (your `.env.local`), or
   against production's values: `vercel env pull .env.production.local`, then
   `npm run env:check -- --file .env.production.local --production`. It names what is missing or

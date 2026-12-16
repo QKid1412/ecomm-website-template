@@ -51,13 +51,19 @@ export async function sendVerificationEmail(userId: string, email: string) {
   await sendEmail({
     to: email,
     subject: 'Confirm your email address',
-    text: `Confirm this address for your account:\n\n${siteUrl()}/auth/verify?token=${token}\n\nThe link works once, for 24 hours.`,
+    text: `Confirm this address for your account:\n\n${siteUrl()}/auth/verify?token=${token}\n\nThe link works once, for 24 hours, while you are signed in to that account.\n\nIf you did not create an account, ignore this email. If you want an account with this address, use "Forgot your password?" on the sign-in page instead.`,
   });
 }
 
-export async function verifyEmail(token: string): Promise<boolean> {
+/**
+ * Confirms the email of `userId`, the signed-in account, with a token issued to that same account.
+ * Never confirms an account the clicker is not signed in to: otherwise someone who signed up with
+ * another person's address (the store owner's, say) could have that person confirm it for them,
+ * and keep the password — and, for OWNER_EMAIL, the admin role.
+ */
+export async function verifyEmail(token: string, userId: string): Promise<boolean> {
   const { rows } = await db.execute(sql`
-    with consumed as (${consumeTokenCte(token, 'verify_email')})
+    with consumed as (${consumeTokenCte(token, 'verify_email', userId)})
     update ${profiles} set email_verified_at = coalesce(email_verified_at, now())
     where id in (select user_id from consumed)
     returning id`);
