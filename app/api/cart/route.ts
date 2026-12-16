@@ -72,6 +72,7 @@ export const DELETE = route(async (request: Request) => {
   await rateLimit('accountWrite', user.id);
   const variantId = new URL(request.url).searchParams.get('variant_id');
 
+  if (variantId !== null && !isUuid(variantId)) throw new HttpError(404, 'Not in your bag');
   if (variantId) await removeCartItem(user.id, variantId);
   else await clearCart(user.id);
 

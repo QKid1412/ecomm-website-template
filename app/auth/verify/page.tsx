@@ -6,7 +6,6 @@ import Link from 'next/link';
 import { Button } from '@/app/components/ui/button';
 import { Spinner } from '@/app/components/ui/spinner';
 import { useAuth } from '@/app/context/AuthContext';
-import { postJson } from '@/app/lib/post';
 import { useUrlToken } from '@/app/lib/use-url-token';
 
 const COPY = {
@@ -17,7 +16,11 @@ const COPY = {
   },
   invalid: {
     title: 'This link has expired',
-    body: 'Links work once, for 24 hours. Send a fresh one from your account page.',
+    body: 'Links work once, for 24 hours, for the account they were sent to. Send a fresh one from your account page.',
+  },
+  signin: {
+    title: 'Sign in to confirm',
+    body: 'For your security, confirming works only while you are signed in to the account this email was sent for. Sign in, and the link will finish the job.',
   },
 } as const;
 
@@ -31,8 +34,14 @@ export default function VerifyEmailPage() {
   useEffect(() => {
     if (!token || started.current) return;
     started.current = true;
-    postJson('/api/auth/verify-email', { token })
-      .then(() => setStatus('verified'))
+    fetch('/api/auth/verify-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    })
+      .then((response) =>
+        setStatus(response.ok ? 'verified' : response.status === 401 ? 'signin' : 'invalid')
+      )
       .catch(() => setStatus('invalid'));
   }, [token]);
 
@@ -49,8 +58,16 @@ export default function VerifyEmailPage() {
         <>
           <p className="mt-3 max-w-measure text-body text-muted-foreground">{body}</p>
           <Button asChild size="lg" full className="mt-8">
-            <Link href={user ? '/account' : '/auth'}>
-              {user ? 'Go to your account' : 'Sign in'}
+            <Link
+              href={
+                status === 'signin'
+                  ? `/auth?redirectTo=${encodeURIComponent(`/auth/verify?token=${token}`)}`
+                  : user
+                    ? '/account'
+                    : '/auth'
+              }
+            >
+              {status === 'signin' || !user ? 'Sign in' : 'Go to your account'}
             </Link>
           </Button>
         </>

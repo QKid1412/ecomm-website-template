@@ -26,7 +26,10 @@ const CONTENT_SECURITY_POLICY = [
 ].join('; ');
 
 const SECURITY_HEADERS = {
-  'Strict-Transport-Security': 'max-age=63072000; includeSubDomains; preload',
+  // No `preload`: joining the browsers' preload list is a separate, hard-to-undo choice.
+  'Strict-Transport-Security': 'max-age=63072000; includeSubDomains',
+  // Deprecated filter; modern guidance is to switch it off and rely on the CSP.
+  'X-XSS-Protection': '0',
   'X-Frame-Options': 'SAMEORIGIN',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',

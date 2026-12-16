@@ -15,6 +15,11 @@ owned by the signed-in customer, in the store's currency, for exactly lines − 
 shipping. The Stripe webhook verifies its signature and applies the same checks. A payment
 that has already been refunded in Stripe never becomes an order, and a verified payment that
 cannot be recorded (no shipping address, account deleted) is refunded rather than kept.
+A checkout's prices and discount are honoured for an hour: a payment made later (a kept payment
+form confirmed after a sale ended) is refunded instead of recorded, and the checkout page starts
+a fresh payment after 45 minutes. Each payment is tagged with the environment that created it
+(`PAYMENT_ENVIRONMENT`, else Vercel's `VERCEL_ENV`); production, previews and local development
+can share one Stripe account and each records or refunds only its own payments.
 
 **Refunds stay in step with Stripe.** Cancelling an unshipped order restocks it and refunds the
 payment in full; refunding a shipped order (a return, with a reason) refunds in full without
@@ -40,13 +45,20 @@ off or ending while a customer is already paying is honoured for that payment.
 confirmation are rate-limited per IP and per account; responses do not reveal whether an email
 has an account. Sessions are JWTs with a session id that sign-out and password reset revoke
 server-side. Google accounts are linked to an existing profile only through a verified email,
-and never to a password account whose email is unconfirmed.
+and never to a password account whose email is unconfirmed. An email confirmation link works
+only while signed in to the account it was sent for: someone who signs up with another person's
+address (the owner's, say) cannot have that person confirm it by clicking the email. The
+"redirect after sign-in" path is resolved the way the browser will resolve it and must stay on
+the site. When an email cannot be sent, the visitor gets a clear message and the provider's
+reason is logged without addresses; deployments never log email text (it holds working links).
 
 **The studio.** Every admin route checks the role from the database (not the session) and is
 rate-limited. Every change — catalogue, stock, settings, discounts and order status, including
 cancellations and refunds — is recorded in an activity log with who made it (an admin, or
 `stripe` for dashboard refunds) and what changed, in the same database statement as the
-change itself.
+change itself, including review deletions and administrators added or removed on the Team page.
+Removing an administrator re-checks, under a lock, that the remover is still one, so two admins
+removing each other at once cannot both succeed; nobody can remove themselves.
 The owner bootstrap (`OWNER_EMAIL`) grants admin only to that address once it is verified.
 The fallback setup code (`OWNER_SETUP_TOKEN`, 24+ characters) is off unless set, works only
 while the store has no administrator (checked in the same statement that grants the role),
@@ -72,9 +84,14 @@ spreadsheet would run as a formula are prefixed with `'`. Stored images are dele
 media library only when nothing — product, collection, settings or an unsaved preview — uses
 them. HTML emails are made from the plain text with every value escaped.
 
-**Headers and cross-site requests.** HSTS, a Content Security Policy (no `unsafe-eval` in
+Structured data (JSON-LD) escapes `<`, so studio text cannot close its script tag. Malformed ids
+in URLs are answered as not found, never as server errors.
+
+**Headers and cross-site requests.** HSTS (without `preload`: joining the browsers' preload
+list is a separate choice), a Content Security Policy (no `unsafe-eval` in
 production; `frame-ancestors`, `base-uri` and `object-src` locked down), `X-Frame-Options`,
-`nosniff`, `strict-origin-when-cross-origin` and a Permissions-Policy are set in
+`nosniff`, `X-XSS-Protection: 0`, `strict-origin-when-cross-origin` and a Permissions-Policy
+(no `X-Powered-By`) are set in
 `middleware.ts` on every page, API answer and redirect. API writes (POST, PUT, PATCH, DELETE)
 carrying an `Origin` from another site are refused before they reach a route; the Stripe
 webhook and sign-in provider callbacks are exempt (Auth.js also checks its own CSRF token).

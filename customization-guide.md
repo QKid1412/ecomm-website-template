@@ -145,9 +145,12 @@ Prompt for an AI coding agent:
 
 ## Add a font
 
-1. Load it in `app/layout.tsx` with `next/font/google`, with a `variable` such as `--font-lora`,
-   and add the variable to the `<html>` `className`.
-2. Add it to `FONTS` in `app/lib/themes.ts`: `lora: { name: 'Lora (serif)', variable: '--font-lora' }`.
+1. Put the font file (a variable-weight `.woff2`, Latin subset) and its licence in `app/fonts/`.
+   [Fontsource](https://fontsource.org)'s `@fontsource-variable/*` npm packages carry both.
+2. Load it in `app/layout.tsx` with `next/font/local`, with a `variable` such as `--font-lora`,
+   and add the variable to the `<html>` `className`. Fonts are self-hosted so a build never
+   depends on reaching Google Fonts.
+3. Add it to `FONTS` in `app/lib/themes.ts`: `lora: { name: 'Lora (serif)', variable: '--font-lora' }`.
 
 Each font adds to the page weight; keep the list short.
 

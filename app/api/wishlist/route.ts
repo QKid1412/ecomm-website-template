@@ -27,7 +27,7 @@ export const DELETE = route(async (request: Request) => {
   const user = await requireUser();
   await rateLimit('accountWrite', user.id);
   const productId = new URL(request.url).searchParams.get('product_id');
-  if (!productId) throw new HttpError(400, 'product_id is required');
+  if (!productId || !isUuid(productId)) throw new HttpError(400, 'product_id is required');
 
   await removeFromWishlist(user.id, productId);
   return Response.json({ wishlist: await getWishlist(user.id) });

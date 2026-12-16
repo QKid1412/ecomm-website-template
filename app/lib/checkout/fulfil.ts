@@ -15,8 +15,9 @@ import { profiles } from '@/app/db/schema';
 import { HttpError, unwrap } from '@/app/lib/api';
 import { refundInFull, stripe } from '@/app/lib/stripe-server';
 
+import { paidTooLate } from './expiry';
 import { fromStripeShipping, verifyPaymentIntentForOrder } from './payment';
-import { notifyCustomer, notifyOwner } from './status';
+import { notifyCustomer, notifyOwner, reconcileStripeRefund } from './status';
 
 /**
  * The one path from a payment to an order, used by the browser and the Stripe webhook alike.
@@ -25,7 +26,8 @@ import { notifyCustomer, notifyOwner } from './status';
  * refunded (idempotently) and recorded as a refunded order. A payment already refunded in full
  * (in Stripe) is never recorded; a verified payment that cannot be recorded (no address, account
  * gone) is refunded rather than kept without an order. A payment that ends without a paid order
- * gives its discount reservation back.
+ * gives its discount reservation back. A payment made after its checkout expired (prices and
+ * discount are honoured for CHECKOUT_TTL_SECONDS) is refunded too.
  */
 export async function fulfilPaymentIntent(paymentIntentId: string, userId: string) {
   const paymentIntent: Stripe.PaymentIntent = await stripe.paymentIntents
@@ -51,6 +53,27 @@ export async function fulfilPaymentIntent(paymentIntentId: string, userId: strin
     throw new HttpError(409, 'This payment has been refunded, so no order was placed.', {
       code: 'PAYMENT_REFUNDED',
     });
+  }
+
+  // Prices, discount and availability were fixed when this checkout started; a payment made long
+  // after (a kept client secret confirmed once a sale or code had ended) is given back.
+  const paidAt = charge && typeof charge === 'object' ? charge.created : null;
+  if (paidTooLate(paymentIntent.created, paidAt)) {
+    const existing = await findOrderByPaymentIntent(paymentIntent.id);
+    if (existing) {
+      throw new HttpError(409, 'This order has already been recorded', {
+        code: 'ORDER_EXISTS',
+        order: existing,
+      });
+    }
+    await refundInFull(paymentIntent.id, `expired-${paymentIntent.id}`, 'expired');
+    await releaseReservation(paymentIntent.id);
+    console.error(`Refunded ${paymentIntent.id}: paid after its checkout expired`);
+    throw new HttpError(
+      409,
+      'This checkout expired before it was paid, so your payment has been refunded in full. Please check out again.',
+      { code: 'PAYMENT_REFUNDED' }
+    );
   }
 
   const address = fromStripeShipping(paymentIntent.shipping);
@@ -121,7 +144,16 @@ export async function fulfilPaymentIntent(paymentIntentId: string, userId: strin
       })
         .then((refunded) => notifyCustomer(refunded.id, 'refunded'))
         .catch((recordError) => {
-          if (recordError instanceof DuplicatePaymentError) return;
+          if (recordError instanceof DuplicatePaymentError) {
+            // The webhook recorded it as paid in the meantime (stock came back): the money has
+            // been returned, so that order must not ship. Cancel it and record the refund.
+            const chargeId =
+              typeof paymentIntent.latest_charge === 'string'
+                ? paymentIntent.latest_charge
+                : paymentIntent.latest_charge?.id;
+            if (chargeId) return reconcileStripeRefund(chargeId).then(() => undefined);
+            return;
+          }
           if (recordError instanceof UnfulfillableOrderError) {
             console.error(`Refunded ${paymentIntent.id}; order not recorded (variant removed)`);
             return;

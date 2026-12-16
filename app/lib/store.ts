@@ -86,9 +86,23 @@ async function fetchCatalogue() {
   return cataloguePromise;
 }
 
+/**
+ * Saves of the bag run one after another, in the order they were made, and every local change
+ * bumps `cartVersion`. A read from the server (opening the bag) waits for pending saves and is
+ * dropped if the bag changed meanwhile, so it never shows a bag from before the latest change.
+ */
+let cartSaves: Promise<unknown> = Promise.resolve();
+let cartVersion = 0;
+
 /** Server persistence is best-effort: a failure never blocks the local cart. */
+function saveCart(url: string, init: RequestInit) {
+  cartVersion += 1;
+  cartSaves = cartSaves.then(() => api(url, init));
+  return cartSaves;
+}
+
 function syncCart(body: Record<string, unknown>) {
-  void api('/api/cart', { method: 'POST', body: JSON.stringify(body) });
+  return saveCart('/api/cart', { method: 'POST', body: JSON.stringify(body) });
 }
 
 /** No-op storage used while rendering on the server. */
@@ -127,7 +141,7 @@ export const useStore = create<StoreState>()(
         });
 
         // Absolute, so the server copy cannot drift from the local one.
-        syncCart({ variant_id: variant.id, quantity: next, mode: 'set' });
+        void syncCart({ variant_id: variant.id, quantity: next, mode: 'set' });
         return next - current;
       },
 
@@ -158,7 +172,9 @@ export const useStore = create<StoreState>()(
 
       removeFromCart: async (variantId) => {
         set({ cart: get().cart.filter((item) => item.variant.id !== variantId) });
-        void api(`/api/cart?variant_id=${encodeURIComponent(variantId)}`, { method: 'DELETE' });
+        void saveCart(`/api/cart?variant_id=${encodeURIComponent(variantId)}`, {
+          method: 'DELETE',
+        });
       },
 
       updateQuantity: async (variantId, quantity) => {
@@ -169,12 +185,12 @@ export const useStore = create<StoreState>()(
         });
 
         // Absolute, so the server copy cannot drift from the local one.
-        syncCart({ variant_id: variantId, quantity, mode: 'set' });
+        void syncCart({ variant_id: variantId, quantity, mode: 'set' });
       },
 
       clearCart: async () => {
         set({ cart: [] });
-        void api('/api/cart', { method: 'DELETE' });
+        void saveCart('/api/cart', { method: 'DELETE' });
       },
 
       fetchProducts: async (categoryId) => {
@@ -220,8 +236,14 @@ export const useStore = create<StoreState>()(
       },
 
       fetchCart: async () => {
+        // Wait until every save made so far, including any made while waiting, has finished.
+        let version: number;
+        do {
+          version = cartVersion;
+          await cartSaves;
+        } while (version !== cartVersion);
         const result = await api<{ cart: CartItem[] }>('/api/cart');
-        if (result) set({ cart: result.cart });
+        if (result && version === cartVersion) set({ cart: result.cart });
       },
 
       // On sign-in: the guest bag joins the saved one, then the merged bag is adopted.

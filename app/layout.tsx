@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from 'next';
-import { Cormorant_Garamond, Inter, Jost } from 'next/font/google';
+import localFont from 'next/font/local';
 import { Toaster } from 'sonner';
 
 import ClientLayout from './components/ClientLayout';
@@ -12,24 +12,31 @@ import { siteUrl } from './lib/site';
 import { themeTokens, themeVariables } from './lib/themes';
 import './globals.css';
 
-/* The fonts a theme can choose from (app/lib/themes.ts → FONTS). */
-const cormorant = Cormorant_Garamond({
-  subsets: ['latin'],
-  weight: ['300', '400', '500', '600'],
+/*
+ * The fonts a theme can choose from (app/lib/themes.ts → FONTS). Self-hosted from app/fonts
+ * (variable weights, Latin; SIL Open Font License, see app/fonts/OFL-*.txt), so builds never
+ * depend on fetching fonts from Google.
+ */
+const cormorant = localFont({
+  src: './fonts/cormorant-garamond-latin-wght-normal.woff2',
+  weight: '300 700',
   variable: '--font-cormorant',
   display: 'swap',
+  fallback: ['Georgia', 'Times New Roman', 'serif'],
 });
-const jost = Jost({
-  subsets: ['latin'],
-  weight: ['300', '400', '500'],
+const jost = localFont({
+  src: './fonts/jost-latin-wght-normal.woff2',
+  weight: '100 900',
   variable: '--font-jost',
   display: 'swap',
+  fallback: ['ui-sans-serif', 'system-ui', 'sans-serif'],
 });
-const inter = Inter({
-  subsets: ['latin'],
-  weight: ['400', '500', '600'],
+const inter = localFont({
+  src: './fonts/inter-latin-wght-normal.woff2',
+  weight: '100 900',
   variable: '--font-inter',
   display: 'swap',
+  fallback: ['ui-sans-serif', 'system-ui', 'sans-serif'],
 });
 
 export async function generateMetadata(): Promise<Metadata> {

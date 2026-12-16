@@ -557,6 +557,19 @@ describe('stripe webhook', () => {
   const ordersFor = (paymentIntentId: string) =>
     sql`select id, status, total, shipping_total, shipping_address from orders where stripe_payment_intent_id = ${paymentIntentId}`;
 
+  it('leaves a payment from another environment alone (shared Stripe account)', async () => {
+    // Production, previews and development share one Stripe test account. A payment another
+    // environment created must be neither recorded nor refunded here.
+    const foreign = `pi_other_env_${RUN}`;
+    const response = await sendWebhook(
+      succeededEvent(foreign, { userId: A.id, environment: 'somewhere-else' })
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.data.ignored, 'payment from another environment');
+    const [row] = await sql`select id from orders where stripe_payment_intent_id = ${foreign}`;
+    assert.equal(row, undefined);
+  });
+
   it('rejects an invalid signature (400) and records nothing', async () => {
     const pi = await paidIntent(D.client, CHEAP.id);
     const response = await sendWebhook(succeededEvent(pi.id, pi.metadata), false);
@@ -1013,13 +1026,19 @@ describe('account recovery', () => {
     assert.ok((await new Client().signIn(user.email, user.password)).ok, 'password unchanged');
   });
 
-  it('verifies the email from the sign-up link, once', async () => {
+  it('verifies the email from the sign-up link, once, only while signed in to that account', async () => {
     const user = await createUser('verify');
-    createdUserIds.push(user.id);
+    const other = await createUser('verify-other');
+    createdUserIds.push(user.id, other.id);
     const token = await emailedToken(user.email, '/auth/verify');
-    const verify = () => new Client().json('POST', '/api/auth/verify-email', { token });
+    const verify = () => user.client.json('POST', '/api/auth/verify-email', { token });
 
-    assert.equal((await verify()).status, 200);
+    const signedOut = await new Client().json('POST', '/api/auth/verify-email', { token });
+    assert.equal(signedOut.status, 401, 'nobody confirms an account they are not signed in to');
+    const wrongAccount = await other.client.json('POST', '/api/auth/verify-email', { token });
+    assert.equal(wrongAccount.status, 400, 'another account cannot use the link');
+    assert.equal(await emailVerified(user.client), false);
+    assert.equal((await verify()).status, 200, 'still valid for its own account');
     assert.equal(await emailVerified(user.client), true);
     assert.equal((await verify()).status, 400, 'reused');
   });
@@ -1032,13 +1051,26 @@ describe('account recovery', () => {
     assert.equal((await user.client.json('POST', '/api/auth/verify-email/resend')).status, 202);
     const replacement = await emailedToken(user.email, '/auth/verify', since);
 
-    const verify = (token: string) =>
-      new Client().json('POST', '/api/auth/verify-email', { token });
+    const verify = (token: string) => user.client.json('POST', '/api/auth/verify-email', { token });
     assert.equal((await verify(original)).status, 400, 'old link retired');
     assert.equal((await verify(replacement)).status, 200);
     const again = await user.client.json('POST', '/api/auth/verify-email/resend');
     assert.equal(again.data!.alreadyVerified, true);
     assert.equal((await anon.json('POST', '/api/auth/verify-email/resend')).status, 401);
+  });
+
+  it("an account registered with someone else's address cannot be confirmed by its real owner", async () => {
+    // The attacker signs up with the victim's address; the victim clicks the emailed link
+    // without the attacker's session. The attacker's account must stay unconfirmed.
+    const squatter = await createUser('squat');
+    createdUserIds.push(squatter.id);
+    const token = await emailedToken(squatter.email, '/auth/verify');
+    const victimBrowser = new Client();
+    assert.equal(
+      (await victimBrowser.json('POST', '/api/auth/verify-email', { token })).status,
+      401
+    );
+    assert.equal(await emailVerified(squatter.client), false);
   });
 
   it('signing out of all devices revokes every session but allows signing in again', async () => {
@@ -2830,6 +2862,8 @@ describe('cross-site requests and headers', () => {
       assert.match(csp, /frame-ancestors 'self'/);
       assert.match(csp, /object-src 'none'/);
       assert.match(response.headers.get('permissions-policy') ?? '', /camera=\(\)/);
+      assert.equal(response.headers.get('x-powered-by'), null);
+      assert.equal(response.headers.get('x-xss-protection'), '0');
     }
   });
 });
@@ -3417,6 +3451,154 @@ describe('first run', () => {
     assert.equal(refused.data!.code, 'NOT_EMPTY');
     const [{ after }] = await sql`select count(*)::int as after from products`;
     assert.equal(after, before);
+  });
+});
+
+// --- Studio team (administrators manage administrators)
+
+describe('studio team', () => {
+  let lead: Awaited<ReturnType<typeof createUser>>;
+  let candidate: Awaited<ReturnType<typeof createUser>>;
+  let customer: Awaited<ReturnType<typeof createUser>>;
+  const isAdmin = async (client: Client) =>
+    (await client.json('GET', '/api/admin/orders')).status === 200;
+  const events = (action: string, entityId: string) =>
+    sql`select actor_id, changes from admin_events where action = ${action} and entity_id = ${entityId}`;
+
+  before(async () => {
+    lead = await createUser('team-lead');
+    candidate = await createUser('team-new');
+    customer = await createUser('team-customer');
+    createdUserIds.push(lead.id, candidate.id, customer.id);
+    await sql`insert into user_roles (user_id, role_id) select ${lead.id}, id from roles where name = 'admin'`;
+  });
+
+  it('only administrators can add or remove administrators', async () => {
+    assert.equal(
+      (await anon.json('POST', '/api/admin/team', { email: customer.email })).status,
+      401
+    );
+    assert.equal(
+      (await customer.client.json('POST', '/api/admin/team', { email: customer.email })).status,
+      403
+    );
+    assert.equal((await customer.client.json('DELETE', `/api/admin/team/${lead.id}`)).status, 403);
+    assert.equal(await isAdmin(customer.client), false);
+    assert.equal(await isAdmin(lead.client), true);
+  });
+
+  it('the Team page is for administrators only', async () => {
+    const visitor = await anon.page('/admin/team');
+    assert.equal(visitor.status, 307);
+    assert.match(visitor.headers.get('location') ?? '', /\/auth\?redirectTo=%2Fadmin%2Fteam/);
+    assert.equal((await customer.client.page('/admin/team')).status, 404);
+    const page = await lead.client.page('/admin/team');
+    assert.equal(page.status, 200);
+    assert.ok((await page.text()).includes(lead.email));
+  });
+
+  it('refuses unknown fields, bad addresses, unknown accounts and unconfirmed emails', async () => {
+    const add = (body: unknown) => lead.client.json('POST', '/api/admin/team', body);
+    assert.equal((await add({ email: candidate.email, role: 'owner' })).status, 400);
+    assert.equal((await add({ email: 'not-an-email' })).status, 400);
+    assert.equal((await add({ email: `nobody-${RUN}@store.test` })).status, 404);
+    const unconfirmed = await add({ email: candidate.email });
+    assert.equal(unconfirmed.status, 409);
+    assert.match(JSON.stringify(unconfirmed.data), /not confirmed/);
+    assert.equal(await isAdmin(candidate.client), false);
+  });
+
+  it('adds a confirmed account, which can use the studio at once, and records who did it', async () => {
+    await sql`update profiles set email_verified_at = now() where id = ${candidate.id}`;
+    const added = await lead.client.json('POST', '/api/admin/team', {
+      email: `  ${candidate.email.toUpperCase()} `,
+    });
+    assert.equal(added.status, 201, JSON.stringify(added.data));
+    assert.equal(await isAdmin(candidate.client), true);
+    const again = await lead.client.json('POST', '/api/admin/team', { email: candidate.email });
+    assert.equal(again.status, 409);
+    const logged = await events('team.add', candidate.id);
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].actor_id, lead.id);
+    assert.equal((logged[0].changes as { email: string }).email, candidate.email);
+  });
+
+  it('nobody can remove themselves', async () => {
+    const self = await lead.client.json('DELETE', `/api/admin/team/${lead.id}`);
+    assert.equal(self.status, 409);
+    assert.equal(await isAdmin(lead.client), true);
+  });
+
+  it('removing an administrator takes effect on their next request and is recorded', async () => {
+    const removed = await lead.client.json('DELETE', `/api/admin/team/${candidate.id}`);
+    assert.equal(removed.status, 200, JSON.stringify(removed.data));
+    assert.equal(await isAdmin(candidate.client), false);
+    assert.equal((await candidate.client.page('/admin/team')).status, 404);
+    const logged = await events('team.remove', candidate.id);
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].actor_id, lead.id);
+    assert.equal((await lead.client.json('DELETE', `/api/admin/team/${candidate.id}`)).status, 404);
+    assert.equal((await lead.client.json('DELETE', '/api/admin/team/not-a-uuid')).status, 404);
+  });
+});
+
+// --- Hardening from the security review
+
+describe('hardening from the security review', () => {
+  let shopper: Awaited<ReturnType<typeof createUser>>;
+  let reviewer: Awaited<ReturnType<typeof createUser>>;
+
+  before(async () => {
+    shopper = await createUser('review-shopper');
+    reviewer = await createUser('review-admin');
+    createdUserIds.push(shopper.id, reviewer.id);
+    await sql`insert into user_roles (user_id, role_id) select ${reviewer.id}, id from roles where name = 'admin'`;
+  });
+
+  it('product text cannot close the structured-data script', async () => {
+    const created = await reviewer.client.json('POST', '/api/admin/products', {
+      name: `Lamp ${RUN} </script><script>alert(1)</script>`,
+      description: '</script><script>alert(2)</script>',
+      status: 'active',
+      category_id: CATEGORY,
+      variants: [{ price: '12.00', stock: 3 }],
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    testProductIds.push(created.data!.product.id);
+    const [{ slug }] = await sql`select slug from products where id = ${created.data!.product.id}`;
+    const html = await (await anon.page(`/products/${slug}`)).text();
+    assert.ok(html.includes('application/ld+json'));
+    assert.ok(!html.includes('<script>alert('), 'script injected into the page');
+  });
+
+  it('malformed ids are not-found, not server errors', async () => {
+    assert.equal((await shopper.client.json('GET', '/api/orders/not-a-uuid')).status, 404);
+    assert.equal((await shopper.client.json('DELETE', '/api/cart?variant_id=nope')).status, 404);
+    assert.equal(
+      (await shopper.client.json('DELETE', '/api/wishlist?product_id=nope')).status,
+      400
+    );
+  });
+
+  it('profile fields refuse control characters', async () => {
+    const bad = await shopper.client.json('PATCH', '/api/me', { city: 'Port\u0000land' });
+    assert.equal(bad.status, 400);
+    const fine = await shopper.client.json('PATCH', '/api/me', { city: 'Portland' });
+    assert.equal(fine.status, 200, JSON.stringify(fine.data));
+  });
+
+  it('deleting a review as an administrator is recorded', async () => {
+    const [review] = await sql`
+      insert into reviews (product_id, user_id, rating, comment)
+      values (${CHEAP.id}, ${shopper.id}, 5, ${`Lovely ${RUN}`}) returning id`;
+    const removed = await reviewer.client.json(
+      'DELETE',
+      `/api/products/${CHEAP.id}/reviews?review=${review.id}`
+    );
+    assert.equal(removed.status, 200, JSON.stringify(removed.data));
+    const [{ n }] =
+      await sql`select count(*)::int as n from admin_events where action = 'review.delete' and entity_id = ${review.id} and actor_id = ${reviewer.id}`;
+    assert.equal(n, 1);
   });
 });
 

@@ -5,14 +5,19 @@ import { eq, sql } from 'drizzle-orm';
 import { db } from '@/app/db';
 import { profiles } from '@/app/db/schema';
 
+/** OWNER_EMAIL, trimmed and lower-cased; null when unset. */
+export function ownerEmail(): string | null {
+  return process.env.OWNER_EMAIL?.trim().toLowerCase() || null;
+}
+
 /**
  * The store owner's first way in: the account whose email is OWNER_EMAIL becomes an admin the
  * first time it signs in, or confirms its email, with that address verified. Verification is what
  * makes this safe: someone who registers the owner's address with a password cannot confirm it.
- * More admins can be added with `npm run db:grant-admin`.
+ * More admins are added on the studio's Team page, or with `npm run db:grant-admin`.
  */
 export async function grantOwnerRole(userId: string) {
-  const owner = process.env.OWNER_EMAIL?.trim().toLowerCase();
+  const owner = ownerEmail();
   if (!owner) return;
 
   const [profile] = await db

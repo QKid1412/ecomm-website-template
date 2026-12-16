@@ -27,7 +27,11 @@ them.
   address until you verify a domain): set `OWNER_SETUP_TOKEN` to a long random code, sign up with
   any address, open `/admin/setup` and enter the code. It works only while the store has no
   admin. Remove the variable afterwards; the overview reminds you.
-- **More admins:** `npm run db:grant-admin -- person@example.com` with `DATABASE_URL` set to the
+- **More admins:** on the studio's **Team** page, enter the email of an existing account. It must
+  have confirmed its email first. Removing someone takes effect on their next click. Nobody can
+  remove themselves (so there is always an admin), and the `OWNER_EMAIL` account is not removable
+  there: change `OWNER_EMAIL` first. Every addition and removal is in the activity log. From the
+  command line: `npm run db:grant-admin -- person@example.com` with `DATABASE_URL` set to the
   store's database (`--revoke` to undo). Every admin can do everything.
 
 ## The overview

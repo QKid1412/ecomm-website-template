@@ -3,7 +3,7 @@ import { ProductGrid } from '@/app/components/product/ProductGrid';
 import { ProductPurchase } from '@/app/components/product/ProductPurchase';
 import { ProductReviews } from '@/app/components/product/ProductReviews';
 import { Accordion, AccordionItem } from '@/app/components/ui/accordion';
-import { absoluteUrl, BreadcrumbJsonLd } from '@/app/components/seo/JsonLd';
+import { absoluteUrl, BreadcrumbJsonLd, JsonLd } from '@/app/components/seo/JsonLd';
 import { Breadcrumb } from '@/app/components/ui/breadcrumb';
 import { SectionHeading } from '@/app/components/ui/section-heading';
 import { Notice } from '@/app/components/ui/states';
@@ -86,10 +86,8 @@ export async function ProductView({
   return (
     <>
       {preview ? null : (
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
-        />
+        // Escapes `<`: names and descriptions are studio text and must never close the script.
+        <JsonLd data={jsonLd} />
       )}
 
       <BreadcrumbJsonLd items={crumbs} path={`/products/${product.slug}`} />

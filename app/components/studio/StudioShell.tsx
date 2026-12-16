@@ -13,6 +13,7 @@ import {
   Menu,
   Package,
   Settings,
+  ShieldCheck,
   ShoppingBag,
   Tag,
   Users,
@@ -33,6 +34,7 @@ const NAV = [
   { href: '/admin/discounts', label: 'Discounts', icon: Tag },
   { href: '/admin/messages', label: 'Messages', icon: Mail },
   { href: '/admin/media', label: 'Media', icon: ImageIcon },
+  { href: '/admin/team', label: 'Team', icon: ShieldCheck },
   { href: '/admin/settings', label: 'Settings', icon: Settings },
 ];
 

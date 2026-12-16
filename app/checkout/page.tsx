@@ -18,6 +18,7 @@ import { Wordmark } from '@/app/components/layout/Wordmark';
 import { Spinner } from '@/app/components/ui/spinner';
 import { EmptyState } from '@/app/components/ui/states';
 import { useSettings } from '@/app/components/SettingsProvider';
+import { CLIENT_CHECKOUT_TTL_MS } from '@/app/lib/checkout/expiry';
 import { shippingFor } from '@/app/lib/settings';
 import { useStore } from '@/app/lib/store';
 import { cn } from '@/app/lib/utils';
@@ -192,6 +193,18 @@ export default function CheckoutPage() {
       setPreparingPayment(false);
     }
   };
+
+  // A payment is priced when it starts; after a while, start again rather than let a card be
+  // charged at old prices (the server would refund it).
+  useEffect(() => {
+    if (currentStep !== 'payment' || !clientSecret) return;
+    const timer = window.setTimeout(() => {
+      setClientSecret(null);
+      setCurrentStep('shipping');
+      toast.info('Your checkout timed out. Continue to payment again to see current prices.');
+    }, CLIENT_CHECKOUT_TTL_MS);
+    return () => window.clearTimeout(timer);
+  }, [currentStep, clientSecret]);
 
   // The confirmation page reads the payment back from Stripe and records the order, the same
   // way it does when a bank redirect returns there; it empties the bag once the order exists.
